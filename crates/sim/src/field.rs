@@ -4515,9 +4515,6 @@ impl Event {
                 battle.globals.command_frames += 1;
                 battle.globals.supercharge = self.state.specials.supercharge;
                 battle.globals.auto_battle = self.state.specials.auto_battle;
-                if battle.globals.auto_battle {
-                    gap_once_auto_battle();
-                }
                 if std::mem::take(&mut battle.globals.auto_battle_refused) {
                     self.state.auto_battle_refused = true;
                 }
@@ -6154,6 +6151,7 @@ impl Event {
         let stick = self.state.input.stick;
         menu.stick = [pad::axis_byte(stick[0]), pad::axis_byte(-stick[1])];
         menu.engine = Some(Box::new(engine));
+        (menu.language, menu.sister_names_left) = (language, self.state.workers.sys.sister_names_left);
         let (battle, items) = (self.state.battle_tables.clone(), self.state.items.clone());
         let menu_tables = self.state.menu_tables.clone();
         let tables = crate::main_menu::StepTables {
@@ -6177,6 +6175,7 @@ impl Event {
             }
         };
         let asks = menu.step(image, (held, pressed), 1.0 / 30.0, tables, &mut recompute);
+        self.state.workers.sys.sister_names_left = menu.sister_names_left;
         if let Some(e) = menu.engine.take() {
             self.state.effects.vu = e.vu;
             self.state.crt_rand = e.crt;
@@ -7829,9 +7828,14 @@ fn register_menus(n: &mut Natives<FieldState>) {
         Native {
             init: Some(|g, c| {
                 let mode = c.stack.pop_int() as u32;
+                c.scratch[0] = 1;
+                // (a78210: the scene asks for each of the Magus Sisters, whom one name entry has named in turn.)
+                let sisters = (menu_mode::NAME_ENTRY + 0xf)..=(menu_mode::NAME_ENTRY + 0x11);
+                if sisters.contains(&mode) && g.workers.sys.sister_names_left == 0 {
+                    return;
+                }
                 g.menu = Some(MenuRequest { mode, open: false });
                 g.menu_result = -1;
-                c.scratch[0] = 1;
             }),
             wait: Some(|_, c| {
                 if c.scratch[0] == 0 {
@@ -9598,18 +9602,6 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
-}
-
-/// Auto Battle's readers left: the Scan window's confirm (891a30; Scan, magic_0020 and its window 89bc80, is not
-/// ported) and the windows it leaves undrawn that are not drawn at all yet (the sensor window 893a30, the info
-/// line 895140, the info windows TOBtlDrawInfoWin). Said once while it is on in a battle.
-fn gap_once_auto_battle() {
-    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        log::error!(
-            "GAP: Auto Battle is on; the Scan window's forced confirm (891a30) is not ported (Scan is not either)"
-        );
-    }
 }
 
 #[cfg(test)]

@@ -462,6 +462,9 @@ pub struct MainMenu {
     pub weapon_shop: Option<Box<weapon_shop::WeaponShop>>,
     /// Module 0xe's window, the name entry (alone too).
     pub name_entry: Option<Box<name_entry::NameEntry>>,
+    /// The language type, and the Magus Sisters still to be named (1325ac8): the field's, lent each step.
+    pub language: u32,
+    pub sister_names_left: u8,
     /// The engine's state the field lends the menu for a step (the grid's effects run on it); none: no effects
     /// run.
     pub engine: Option<Box<sphere_grid::effects::Engine>>,
@@ -532,6 +535,8 @@ impl MainMenu {
             shop: None,
             weapon_shop: None,
             name_entry: None,
+            language: 1,
+            sister_names_left: 0,
             engine: None,
             top_closed: false,
             stick: [0x80, 0x80],
@@ -706,7 +711,10 @@ impl MainMenu {
         if let Some(m) = self.world_map.as_mut() {
             m.window(tables.menu.and_then(|t| t.script.as_ref()), save);
         }
-        // The windows of update group 0 (the Items screen's lists and two-choice window).
+        // The windows of update group 0 (the Rename Card's name entry; the Items screen's lists and two-choice window).
+        if self.items.is_some() && self.name_entry.is_some() {
+            self.name_entry_update(tables, save, &mut out);
+        }
         if let Some(m) = self.items.as_mut() {
             let mut asks = Vec::new();
             m.windows_first(&self.pad, &mut asks);
@@ -757,7 +765,7 @@ impl MainMenu {
         if self.weapon_shop.is_some() {
             self.weapon_shop_update(tables, save, recompute, &mut out);
         }
-        if self.name_entry.is_some() {
+        if self.items.is_none() && self.name_entry.is_some() {
             self.name_entry_update(tables, save, &mut out);
         }
         self.world_map_update(&mut out);
@@ -1101,7 +1109,11 @@ impl MainMenu {
             command::ITEMS if tables.items.is_some() => {
                 // 8aa100(3, 0): the module opens and runs a frame; the top menu sleeps.
                 let Some(t) = tables.items else { return };
-                self.items = Some(Box::new(items::Items::open(save, t)));
+                let aeons = tables.menu.map_or(&[][..], |menu| {
+                    let list = self.aeon_list.get_or_insert_with(|| aeons::AeonList::read(menu, save));
+                    &list.list
+                });
+                self.items = Some(Box::new(items::Items::open(save, t, aeons)));
                 self.items_update(t, save, out);
                 self.active = false;
                 self.state = State::Module;
@@ -1219,7 +1231,8 @@ impl MainMenu {
         let second = second_text(save);
         let text = |id: u32| table_text(names, id & 0xfff, false, second);
         let mut asks = Vec::new();
-        m.update(&self.pad, self.reads_left == 0, self.fade, save, &text, &mut asks);
+        let reads_done = self.reads_left == 0;
+        m.update(&self.pad, reads_done, self.fade, save, &text, &mut self.sister_names_left, &mut asks);
         m.windows_after(&self.pad, &mut asks);
         for a in asks {
             match a {
@@ -1228,7 +1241,10 @@ impl MainMenu {
                 name_entry::NameAsk::Fade(step) => self.fade_step = step,
                 name_entry::NameAsk::End => {
                     self.name_entry = None;
-                    self.state = State::Gone;
+                    match self.items.as_mut() {
+                        Some(i) => i.naming = false,
+                        None => self.state = State::Gone,
+                    }
                 }
             }
         }
@@ -1424,6 +1440,10 @@ impl MainMenu {
                 items::ItemsAsk::WorldMap => {
                     self.world_map = Some(Box::default());
                     self.world_map_update(out);
+                }
+                items::ItemsAsk::Rename(aeon) => {
+                    let w = name_entry::NameEntry::open_in_menu(i32::from(aeon), self.language, save);
+                    self.name_entry = Some(Box::new(w));
                 }
                 items::ItemsAsk::End => {
                     self.items = None;
@@ -1649,6 +1669,9 @@ impl MainMenu {
                     &|id: u32| table_text(names, id & 0xfff, false, second),
                     save,
                     cell_step.unwrap_or(0) as i32,
+                    menu.and_then(|t| t.script.as_ref())
+                        .and_then(|s| s.numbers::<1>("num_face1"))
+                        .map_or(0, |n| i32::from(n[0])),
                     self.clock,
                 )
             }),

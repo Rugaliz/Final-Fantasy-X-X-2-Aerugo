@@ -4,6 +4,7 @@
 //! "Proceed?"; yes keeps the name in the save (8c4e60). Trace: re/spec/name-entry.md.
 
 use super::equip::{YesNo, YesNoView};
+use super::status::Face;
 use super::{pad, sound};
 use crate::battle::menu::MenuPad;
 
@@ -12,8 +13,9 @@ mod text {
     pub const PROCEED: u32 = 0x2008;
     pub const YES: u32 = 0x2009;
     pub const NO: u32 = 0x200a;
-    /// "Please enter name." (the help).
+    /// "Please enter name." (the help), and an aeon's in the name entry's own menu.
     pub const ENTER_NAME: u32 = 0x200b;
+    pub const ENTER_AEON_NAME: u32 = 0x204e;
 }
 /// The places of a name (0186a280: 32 of four bytes).
 const PLACES: usize = 32;
@@ -70,8 +72,11 @@ pub struct NameEntry {
     pub column_place: i32,
     /// [0186a280] the name.
     pub name: [[u8; 4]; PLACES],
-    /// +0x60: the face window (kind 0).
+    /// +0x60: the face window (kind 0), and its slide from one sister to the next (23cc3c8 / 23cc3c4 / 23cc3c0).
     pub face: bool,
+    slide: Face,
+    /// The window stands in another menu (the Rename Card's): its help is the plain one and it goes without a fade.
+    in_menu: bool,
     /// [0186aa00] the ground over the screen and its step ([0186a9fc] 0x155, TMn2SetStatusBGDiff).
     pub cover: i32,
     /// The message (023cc120).
@@ -104,6 +109,8 @@ impl NameEntry {
             column_place: if kind == 0 { if language != JAPANESE { 1 } else { 3 } } else { 0 },
             name: [[0; 4]; PLACES],
             face: kind == 0,
+            slide: Face { under: n.max(0) as usize, coming: n.max(0) as usize, ..Face::default() },
+            in_menu: false,
             cover: 0,
             message: None,
             done: false,
@@ -114,6 +121,23 @@ impl NameEntry {
             w.set_name(&name);
         }
         w
+    }
+
+    /// 8c4250 from the Items screen: the Rename Card's.
+    pub fn open_in_menu(n: i32, language: u32, save: &[u8]) -> NameEntry {
+        NameEntry { in_menu: true, ..NameEntry::open(n, language, save) }
+    }
+
+    /// TkMenuOpenNameEntryWindow (8c33f0): the same window for `n`, whose face slides in over the last one's.
+    fn open_next(&mut self, n: i32, save: &[u8]) {
+        if n > 0x11 || n == self.n {
+            return;
+        }
+        let last = self.n;
+        let (cover, in_menu, by_select) = (self.cover, self.in_menu, self.by_select);
+        *self = NameEntry { cover, in_menu, by_select, ..NameEntry::open(n, self.language, save) };
+        self.slide.under = last as usize;
+        self.slide.shift = if n <= last { 0x1000 } else { -0x1000 };
     }
 
     /// 8c5280.
@@ -263,6 +287,7 @@ impl NameEntry {
         fade: i32,
         save: &mut [u8],
         text: &dyn Fn(u32) -> Vec<u8>,
+        sisters_left: &mut u8,
         out: &mut Vec<NameAsk>,
     ) {
         let (rep, trg) = (input.repeat, input.pressed);
@@ -278,7 +303,8 @@ impl NameEntry {
         let columns = self.layout().column.len() as i32;
         match self.state {
             0 | 1 => {
-                out.push(NameAsk::Help(text::ENTER_NAME));
+                let aeon = !self.in_menu && self.n >= 8;
+                out.push(NameAsk::Help(if aeon { text::ENTER_AEON_NAME } else { text::ENTER_NAME }));
                 self.state = 1;
                 if reads_done {
                     self.state = 2;
@@ -313,14 +339,20 @@ impl NameEntry {
             }
             9 | 10 => {
                 if self.state == 9 {
-                    // (Module 3 is not running in this menu: 018408ec bit 8 clear.)
-                    out.push(NameAsk::Fade(0x10));
+                    // (8aa460 & 8: the Items screen runs.)
+                    if !self.in_menu {
+                        out.push(NameAsk::Fade(0x10));
+                    }
                     self.state = 10;
                 }
-                if fade > 0x7f {
-                    // (The Magus sisters' entries go on to the next: not on the route, see the spec.)
-                    if (0xf..=0x11).contains(&self.n) {
-                        log::error!("GAP: name entry: the Magus sisters' next entry (860a90) is not ported");
+                if self.in_menu || fade > 0x7f {
+                    // The Magus Sisters are named one after another when they join (860a90, set to 3 by 00ca).
+                    if (0xf..=0x11).contains(&self.n) && *sisters_left != 0 {
+                        *sisters_left -= 1;
+                        if *sisters_left != 0 {
+                            self.open_next(self.n + 1, save);
+                            return;
+                        }
                     }
                     self.done = true;
                     self.state = 0xb;
@@ -484,6 +516,8 @@ impl NameEntry {
 
     /// The window of update group 1 (the message).
     pub fn windows_after(&mut self, input: &MenuPad, out: &mut Vec<NameAsk>) {
+        // 8bf7e0, as the face window draws.
+        self.slide.settle(self.slide.coming);
         let mut asks = Vec::new();
         if let Some(w) = self.message.as_mut() {
             w.update(input, &mut asks);
@@ -501,6 +535,7 @@ impl NameEntry {
         text: &dyn Fn(u32) -> Vec<u8>,
         save: &[u8],
         cell_step: i32,
+        face_step: i32,
         clock: f32,
     ) -> NameEntryView {
         let layout = self.layout();
@@ -525,7 +560,11 @@ impl NameEntry {
                 .collect(),
             column_place: self.column_place,
             chosen: self.chosen,
-            face: self.face.then(|| super::status::face_cell_of(save, self.n as u8)),
+            face: self.face.then(|| {
+                let cell = |n: usize| super::status::face_cell_of(save, n as u8);
+                (self.slide.shift, [cell(self.slide.under), cell(self.slide.coming)])
+            }),
+            face_step,
             cover: self.cover,
             message: self.message.as_ref().map(|m| YesNoView {
                 text: text(m.text),
@@ -556,8 +595,9 @@ pub struct NameEntryView {
     pub column: Vec<(Vec<u8>, i32)>,
     pub column_place: i32,
     pub chosen: i32,
-    /// The face (an aeon's or a character's cell).
-    pub face: Option<(bool, u8)>,
+    /// The face's slide and the cells (an aeon's or a character's) under and coming; num_face1, how far it comes from.
+    pub face: Option<(i32, [(bool, u8); 2])>,
+    pub face_step: i32,
     pub cover: i32,
     pub message: Option<YesNoView>,
     /// The menu script's num_name1 (a cell's step for the centring), the menu's clock (the next cell blinks).
@@ -581,8 +621,15 @@ mod paint {
         pub(in super::super) fn name_entry(&mut self, v: &NameEntryView) {
             // 8c3ec0: the ground (8d4170 kind 4) and the face.
             self.cover_from(v.cover, 37.0);
-            if let Some(cell) = v.face {
-                self.face_picture(cell, [hx(315.0), hy(263.0), hx(200.0), hy(200.0)], PLAIN);
+            if let Some((shift, [under, coming])) = v.face {
+                // 8d35a0.
+                let at = [hx(315.0), hy(263.0), hx(200.0), hy(200.0)];
+                self.face_picture(under, at, PLAIN);
+                if shift != 0 {
+                    let x = (at[0] + (v.face_step * shift / 4096) as f32).trunc();
+                    let alpha = ((0x1000 - shift.abs()) >> 5) as u32;
+                    self.face_picture(coming, [x, at[1], at[2], at[3]], alpha << 24 | 0x0080_8080);
+                }
             }
             self.c.finish();
             self.name_column(v);

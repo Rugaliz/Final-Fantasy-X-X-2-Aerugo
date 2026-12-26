@@ -1023,38 +1023,45 @@ impl Aeons {
             let entries = self.kinds.iter().map(|&k| (summon(u32::from(k)), true)).collect();
             super::items::bar_view(b, entries, self.bar_line)
         });
+        // 8ceb00's inputs for an aeon.
+        let plate_of = |a: u8| {
+            let rec = record_at(a);
+            let hp = (
+                u32_at(save, rec + super::record::HP) as i32,
+                u32_at(save, rec + super::record::MAX_HP) as i32,
+            );
+            let mp = (
+                u32_at(save, rec + super::record::MP) as i32,
+                u32_at(save, rec + super::record::MAX_MP) as i32,
+            );
+            let mut colour = super::name_colour(save, a, hp.0, hp.1);
+            let learning_out = self.kind() == 1 && a > 0xd;
+            if learning_out {
+                colour = 1;
+            }
+            AeonPlate {
+                name: super::character_name(save, a),
+                colour: if hp.0 > 0 || learning_out { colour } else { 0x53 },
+                alive: hp.0 > 0,
+                hp,
+                mp,
+                battles: crate::menu_text::digits(i32::from(u8_at(save, rec + 0x3d))),
+                battles_label: status_text(0x18),
+                learned_label: status_text(0x19),
+            }
+        };
+        // TOMenuDrawCrossStatusPlayerPlate (8ff490) for an aeon.
+        let own_plate = |a: u8| {
+            let mut plate = super::status::player_plate(t.battle, save, party, a);
+            plate.aeon = Some(super::status::AeonParts {
+                overdrive: super::status::overdrive_of(save, a),
+                fallen: (plate.hp.0 < 1).then(|| plate_of(a)),
+            });
+            plate
+        };
         let pick = self.pick.as_ref().map(|p| {
             let offset = if p.step < 0 { 0 } else { (super::draw::ratio_back(p.way) * 0x180) >> 12 };
-            let plates = aeons
-                .list
-                .iter()
-                .map(|&a| {
-                    let rec = record_at(a);
-                    let hp = (
-                        u32_at(save, rec + super::record::HP) as i32,
-                        u32_at(save, rec + super::record::MAX_HP) as i32,
-                    );
-                    let mp = (
-                        u32_at(save, rec + super::record::MP) as i32,
-                        u32_at(save, rec + super::record::MAX_MP) as i32,
-                    );
-                    let mut colour = super::name_colour(save, a, hp.0, hp.1);
-                    let learning_out = self.kind() == 1 && a > 0xd;
-                    if learning_out {
-                        colour = 1;
-                    }
-                    AeonPlate {
-                        name: super::character_name(save, a),
-                        colour: if hp.0 > 0 || learning_out { colour } else { 0x53 },
-                        alive: hp.0 > 0,
-                        hp,
-                        mp,
-                        battles: crate::menu_text::digits(i32::from(u8_at(save, rec + 0x3d))),
-                        battles_label: status_text(0x18),
-                        learned_label: status_text(0x19),
-                    }
-                })
-                .collect();
+            let plates = aeons.list.iter().map(|&a| plate_of(a)).collect();
             let f = self.face;
             PickView {
                 face_cells: [
@@ -1084,7 +1091,7 @@ impl Aeons {
                 current: aeons.current,
             };
             let window = super::status::SlideWindow { way: FULL, ..super::status::SlideWindow::status() };
-            super::status::view(
+            let mut view = super::status::view(
                 (self.face, self.cover),
                 Some(&window),
                 pages,
@@ -1093,7 +1100,9 @@ impl Aeons {
                 reads_done,
                 t,
                 save,
-            )
+            );
+            view.plate = own_plate(aeon);
+            view
         });
         let list = if let Some(w) = &self.learn {
             let e = self.learnable.get(w.cursor.max(0) as usize).copied().unwrap_or_default();
@@ -1107,7 +1116,7 @@ impl Aeons {
                 .map(|(item, needed)| self.require(t, save, item, needed));
             Some(ListView {
                 attributes: false,
-                plate: super::status::player_plate(t.battle, save, party, aeon),
+                plate: own_plate(aeon),
                 rows: self
                     .learnable
                     .iter()
@@ -1134,7 +1143,7 @@ impl Aeons {
             });
             Some(ListView {
                 attributes: true,
-                plate: super::status::player_plate(t.battle, save, party, aeon),
+                plate: own_plate(aeon),
                 rows: ATTRIBUTES
                     .iter()
                     .enumerate()
@@ -1230,10 +1239,7 @@ mod paint {
             }
             if let Some(s) = &v.status {
                 // 8cd080.
-                self.rules(6);
-                self.c.finish();
-                self.window_top(s, 0.0);
-                self.c.finish();
+                self.aeon_status(s);
                 for p in &s.pages {
                     self.status_page(s, p);
                 }
@@ -1267,16 +1273,8 @@ mod paint {
             let mut y = hy(246.0).trunc();
             for (i, plate) in p.plates.iter().enumerate() {
                 let v0 = i as f32 * 77.88;
-                self.c.image_box(
-                    Image::Asset(SUMMON_STRIP.into()),
-                    x,
-                    y,
-                    hx(1105.0),
-                    hy(71.0),
-                    [0.0, v0 / 1024.0, 1023.0 / 1024.0, (v0 + 71.0) / 1024.0],
-                    PLAIN,
-                    PLAIN,
-                );
+                let uv = [0.0, v0 / 1024.0, 1023.0 / 1024.0, (v0 + 71.0) / 1024.0];
+                self.summon_strip([x, y, hx(1105.0), hy(71.0)], uv);
                 let (w, h) = (hx(250.0), hy(64.0));
                 let v = (i as f32 + 1.0) * 64.0;
                 self.pattern([x, y, w, h], [0.0, v], [50.0, -20.0], 0x00c5_6870, 0x1ac5_6870);
@@ -1292,9 +1290,14 @@ mod paint {
             }
         }
 
+        /// Texture −6: the ground of an aeon's plate.
+        pub(in super::super) fn summon_strip(&mut self, [x, y, w, h]: [f32; 4], uv: [f32; 4]) {
+            self.c.image_box(Image::Asset(SUMMON_STRIP.into()), x, y, w, h, uv, PLAIN, PLAIN);
+        }
+
         /// 8ceb00: an aeon's plate: with its HP and MP (TODrawCrossMenuPlayerPlateNoSLV) while above 0 HP,
         /// else its name and its battles (8e7110, TkMn2DrawCrossSummonBattleCountPlate).
-        fn aeon_plate(&mut self, a: &AeonPlate, x: f32, y: f32) {
+        pub(in super::super) fn aeon_plate(&mut self, a: &AeonPlate, x: f32, y: f32) {
             let f = self.f;
             // 905930 (outlined) in both plates (8e6e10 and 8e7110).
             f.text(self.c, &a.name, [hx(160.0) + x, hy(10.0) + y], a.colour, 0.82);

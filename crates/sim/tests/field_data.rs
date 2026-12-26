@@ -213,6 +213,67 @@ fn the_attract_demo_leaves_the_autosave_and_a_save_names_its_music() {
     assert_eq!(word(&dock), 0x3016);
 }
 
+/// The Magus Sisters join (lmyt0100, worker 19): one name entry asks for the three names in turn, and the scene's own calls
+/// for the second and third do not ask again.
+#[test]
+fn the_magus_sisters_are_named_in_turn() {
+    let Some(inst) = install_from_env() else {
+        eprintln!("skipped: set {GAME_DIR_ENV} to a game installation to run this test");
+        return;
+    };
+    let mut vfs = Vfs::new();
+    vfs.mount_install(&inst).unwrap();
+    let path = "ffx_ps2/ffx/master/jppc/event/obj/lm/lmyt0100/lmyt0100.ebp";
+    let mut ev = Event::load(&vfs, Game::Ffx, path, Language::English).unwrap();
+    // The temple's marks (the script's variables 3 and 5: Belgemine beaten and sent, one of the two seals open) and both keys.
+    let vars = ev.vm.script.workers[19].vars.clone();
+    let at = |v: usize| aerugo_script::memory::AREA0_OFFSET + vars[v].offset as usize;
+    let mut save = ev.save();
+    // (A name each: an empty one is refused.)
+    for sister in 0xf..=0x11 {
+        save.image[0x634c + sister * 0x14] = 0x50;
+    }
+    save.image[at(3)] |= 3;
+    save.image[at(5)] |= 0x20;
+    for key in [41010u16, 41011] {
+        let k = usize::from(key & 0xfff);
+        save.image[aerugo_sim::items::offset::KEY_ITEMS + k / 8] |= 1 << (k % 8);
+        assert!(aerugo_sim::items::has_key_item(&save.image, key));
+    }
+    ev.restore(&save);
+    for _ in 0..60 {
+        ev.step(Input::default());
+    }
+    assert!(ev.request(19, 1, 2));
+    let mut asked = Vec::new();
+    let mut quiet = 0;
+    for step in 0..12_000u32 {
+        ev.load_motion_frames(&vfs);
+        // (The scene's questions by confirm; a name by Start, then up to "Yes".)
+        let window = ev.state.main_menu.as_ref().and_then(|m| m.name_entry.as_ref());
+        let pad = match (window.map(|w| w.message.is_some()), step % 24) {
+            (None | Some(true), 12) => 0x20,
+            (Some(true), 0) => 0x1000,
+            (Some(false), 12) => 0x800,
+            _ => 0,
+        };
+        ev.step(Input { pad, confirm: pad == 0x20, ..Input::default() });
+        let naming = ev.state.main_menu.as_ref().and_then(|m| m.name_entry.as_ref()).map(|n| n.n);
+        if let Some(n) = naming {
+            if asked.last() != Some(&n) {
+                asked.push(n);
+            }
+            quiet = 0;
+        } else if !asked.is_empty() {
+            quiet += 1;
+            if quiet > 300 {
+                break;
+            }
+        }
+    }
+    assert_eq!(asked, [0xf, 0x10, 0x11]);
+}
+
 /// Before a match the players are chosen from a list the script builds of its own variables (0140), and Tidus' name in the
 /// match's dictionary is the save's: a text within a text.
 #[test]

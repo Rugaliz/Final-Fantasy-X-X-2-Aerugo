@@ -14,7 +14,8 @@ use aerugo_script::vm::NativeCall;
 use super::FieldState;
 use crate::rules::Rules;
 
-/// The map the original's map change treats as the software reset (the title).
+/// The map the original's map change treats as the software reset (the title). Of the game's events only the developers'
+/// test01 and scene6 ask for it.
 const RESET_TARGET: i32 = 399;
 /// The title's event, in both games.
 const TITLE: u16 = 0x17;

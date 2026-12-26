@@ -561,7 +561,10 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
     if let Some(v) = &view.weapon_shop {
         d.weapon_shop(v);
     }
-    if let Some(v) = &view.name_entry {
+    if let Some(v) = view.name_entry.as_ref().filter(|_| view.items.is_none()) {
+        // 8c3360, its module's own draw: the ground.
+        d.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], PLAIN, PLAIN);
+        d.c.finish();
         d.name_entry(v);
     }
     // The Config screen's module draw (8cb320).
@@ -594,6 +597,10 @@ pub fn draw(c: &mut Canvas, view: &MainMenuView, font: MenuFont<'_>, language: u
         d.items_group(v, 1);
         d.items_group(v, 2);
         d.items_group(v, 3);
+        // The Rename Card's name entry (layers 3 to 5).
+        if let Some(n) = &view.name_entry {
+            d.name_entry(n);
+        }
     }
     // The windows by draw group: 2 the Status window, 3– its pages (the help with the fourth, the command window
     // with the fifth).

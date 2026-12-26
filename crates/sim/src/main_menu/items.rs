@@ -91,6 +91,8 @@ pub enum ItemsAsk {
     Help(Option<super::HelpRef>),
     /// The world map opens over the screen, which waits for it ([`Items::map_open`]).
     WorldMap,
+    /// The name entry of an aeon opens over the screen, which waits for it ([`Items::naming`]).
+    Rename(u8),
     /// The module ends; the top menu wakes.
     End,
 }
@@ -134,6 +136,10 @@ pub struct Items {
     use_mode: u8,
     /// The world map is up (the menu puts it off once it is over).
     pub map_open: bool,
+    /// 186a3a0: an aeon's name entry is up (the menu puts it off once it is over).
+    pub naming: bool,
+    /// The aeons the menu lists (1841c38).
+    aeons: Vec<u8>,
     pub list: Option<ListWindow>,
     pub key_list: Option<ListWindow>,
     /// The equipment list (186a37c), its entries (id, kind 0 empty / 1 held, may move) and whether two are being
@@ -163,11 +169,13 @@ pub struct Items {
 
 impl Items {
     /// 8c5f20.
-    pub fn open(save: &[u8], t: Tables) -> Items {
+    pub fn open(save: &[u8], t: Tables, aeons: &[u8]) -> Items {
         let mut m = Items {
             state: 0,
             use_mode: 0,
             map_open: false,
+            naming: false,
+            aeons: Vec::new(),
             list: None,
             key_list: None,
             equipment_list: None,
@@ -187,6 +195,7 @@ impl Items {
             key_items: Vec::new(),
             key_places: 0,
         };
+        m.aeons = aeons.to_vec();
         m.refresh(save, t, 0);
         m.order_key_items(save, t);
         m.list = Some(ListWindow::new(0, m.entries.len() as i32));
@@ -218,15 +227,15 @@ impl Items {
             if byte(r, item::MENU_USE) & 1 != 0 {
                 let targets = byte(r, item::TARGETS);
                 // (An item for the aeons alone needs them; TkMenuSummonEnableMask is the aeons' list.)
-                usable = !(targets & 0x80 != 0 && targets & 0x40 == 0 && self.aeons().is_empty());
+                usable = !(targets & 0x80 != 0 && targets & 0x40 == 0 && self.aeons.is_empty());
             }
             self.entries.push(Entry { id, count, enabled: mode == 4 || usable });
         }
     }
 
-    /// The aeons the target window lists (none on the route yet).
-    fn aeons(&self) -> Vec<u8> {
-        Vec::new()
+    /// TkMenuGetSummonFromIndex: the aeon of a row (the last past the end).
+    fn aeon(&self, i: usize) -> u8 {
+        self.aeons.get(i).or(self.aeons.last()).copied().unwrap_or(0xff)
     }
 
     /// 8c6790 / 8c8ba0: the key items held in their places.
@@ -306,7 +315,7 @@ impl Items {
         }
         let (single, usable) = (self.single, self.usable);
         if let Some(w) = self.target.as_mut() {
-            let count = if w.aeons { 0 } else { choosable as i32 };
+            let count = if w.aeons { self.aeons.len() } else { choosable } as i32;
             let slot = usize::from(w.aeons);
             w.update(input, (single, usable, count), &mut self.remembered[slot], &mut asks);
             self.relay(asks.drain(..), None, out);
@@ -358,7 +367,7 @@ impl Items {
         let mut mask = 0u32;
         let mut aeons = false;
         if byte(r, item::TARGETS) & 0x80 != 0 {
-            for (i, &chr) in self.aeons().iter().enumerate() {
+            for (i, &chr) in self.aeons.iter().enumerate() {
                 if may_use(self.restores, save, chr) {
                     mask |= 1 << i;
                 }
@@ -403,7 +412,7 @@ impl Items {
             return;
         }
         if byte(r, item::TARGETS) & 0x80 != 0 {
-            for chr in self.aeons() {
+            for &chr in &self.aeons {
                 one(save, chr);
             }
         }
@@ -527,7 +536,8 @@ impl Items {
                 }
                 0xe => {
                     let Some(w) = &self.target else { return };
-                    let chr = if w.aeons { 0 } else { row(party, choosable, w.cursor.max(0) as usize) };
+                    let i = w.cursor.max(0) as usize;
+                    let chr = if w.aeons { self.aeon(i) } else { row(party, choosable, i) };
                     match self.restores {
                         3 => {
                             out.push(ItemsAsk::Play(sound::MOVE));
@@ -569,9 +579,18 @@ impl Items {
                     self.state = 5;
                     return;
                 }
-                0x11 | 0x12 => {
-                    log::error!("GAP: the Rename Card's name window (8c4250) is not ported");
-                    self.state = 0xf;
+                0x11 => {
+                    // 8c4250(0, the aeon): the name entry's window over the screen.
+                    let i = self.target.as_ref().map_or(0, |w| w.cursor.max(0) as usize);
+                    out.push(ItemsAsk::Rename(self.aeon(i)));
+                    self.naming = true;
+                    self.state = 0x12;
+                    return;
+                }
+                0x12 => {
+                    if !self.naming {
+                        self.state = 0xf;
+                    }
                     return;
                 }
                 0x13 => {
@@ -1582,11 +1601,11 @@ impl Items {
             }
         };
         let target = self.target.as_ref().map(|w| {
-            let n = if w.aeons { 0 } else { choosable };
+            let n = if w.aeons { self.aeons.len() } else { choosable };
             TargetView {
                 rows: (0..n)
                     .map(|i| {
-                        let chr = row(party, choosable, i);
+                        let chr = if w.aeons { self.aeon(i) } else { row(party, choosable, i) };
                         let rec = record_at(chr);
                         let mp = w.restores == 1;
                         let (cur, most) = if mp {
@@ -2184,6 +2203,8 @@ impl Items {
             state: 0,
             use_mode: 0,
             map_open: false,
+            naming: false,
+            aeons: Vec::new(),
             list: None,
             key_list: None,
             equipment_list: None,

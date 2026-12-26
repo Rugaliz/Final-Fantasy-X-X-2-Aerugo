@@ -70,6 +70,17 @@ pub struct Face {
 
 impl Face {
     pub(super) fn step(&mut self, current: usize, turn: i8) {
+        self.settle(current);
+        if self.last != current {
+            self.shift = i32::from(turn) << 12;
+            self.under = self.last;
+            self.coming = current;
+            self.last = current;
+        }
+    }
+
+    /// 8bf7e0: the slide's frame; at its end `current` stands alone.
+    pub(super) fn settle(&mut self, current: usize) {
         let s = self.shift;
         let settled = if s < 1 {
             s != 0 && {
@@ -84,12 +95,6 @@ impl Face {
             self.shift = 0;
             self.under = current;
             self.coming = current;
-        }
-        if self.last != current {
-            self.shift = i32::from(turn) << 12;
-            self.under = self.last;
-            self.coming = current;
-            self.last = current;
         }
     }
 }
@@ -342,6 +347,21 @@ pub struct PlayerPlate {
     pub mp: (i32, i32),
     pub level: i32,
     pub ap_left: i32,
+    /// An aeon's: its overdrive and, while it is fallen, its name and battles in the place of its HP and MP.
+    pub aeon: Option<AeonParts>,
+}
+
+/// What an aeon's plate shows where a character's has the sphere level and AP.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AeonParts {
+    pub overdrive: (i32, i32),
+    pub fallen: Option<super::aeons::AeonPlate>,
+}
+
+/// An aeon's overdrive and how much fills it.
+pub(super) fn overdrive_of(save: &[u8], chr: u8) -> (i32, i32) {
+    let rec = record_at(chr);
+    (i32::from(u8_at(save, rec + record::OVERDRIVE)), i32::from(u8_at(save, rec + record::OVERDRIVE_FULL)))
 }
 
 /// A character's plate as shown.
@@ -357,6 +377,7 @@ pub fn player_plate(t: &BattleTables, save: &[u8], party: &PartyList, chr: u8) -
         level: i32::from(u8_at(save, rec + super::record::SPHERE_LEVEL)),
         ap_left: crate::battle::end::ap_to_next(t, save, usize::from(chr)) as i32
             - u32_at(save, rec + record::TOWARD_NEXT) as i32,
+        aeon: None,
     }
 }
 
@@ -469,10 +490,7 @@ pub fn view(
         plate: player_plate(t.battle, save, party, chr),
         weapon: equipment_view(t, save, u8_at(save, rec + record::WEAPON), second),
         armor: equipment_view(t, save, u8_at(save, rec + record::ARMOR), second),
-        overdrive: (
-            i32::from(u8_at(save, rec + record::OVERDRIVE)),
-            i32::from(u8_at(save, rec + record::OVERDRIVE_FULL)),
-        ),
+        overdrive: overdrive_of(save, chr),
         overdrive_mode: super::table_text(
             t.battle.menu_text.as_ref(),
             0x1033 + u32::from(mode),
@@ -615,29 +633,32 @@ mod paint {
             self.shape(-2, [0.0, 0.0, 512.0, 416.0], [0.0, 0.0, 1920.0, 1024.0], PLAIN, PLAIN);
             self.rules(4);
             self.c.finish();
-            if !self.window_top(s, dx) {
-                return;
-            }
-            self.stats(s, way);
+            self.window_top(s, dx);
+            self.stats(s, way, 0);
             self.cover(s.cover);
+            self.c.finish();
+        }
+
+        /// 8cd080: an aeon's status: the lines, its face, its stats (55 lower), its plate, the ground over them.
+        pub(in super::super) fn aeon_status(&mut self, s: &StatusView) {
+            self.rules(6);
+            self.c.finish();
+            self.face(s, [hx(236.0), hy(347.5), hx(200.0), hy(200.0)]);
+            self.c.finish();
+            self.stats(s, FULL, hy(55.0).trunc() as i32);
+            self.player_plate(&s.plate, hx(210.0), hy(226.0));
+            self.cover_from(s.cover, hy(310.0).trunc());
             self.c.finish();
         }
 
         /// TkMenuGetWindowPosRatio's kind 0 (the Status and Equip screens): the face, the weapon and armour, the
         /// overdrive, the character's plate (all but the face `dx` in from the right).
-        pub(in super::super) fn window_top(&mut self, s: &StatusView, dx: f32) -> bool {
+        pub(in super::super) fn window_top(&mut self, s: &StatusView, dx: f32) {
             self.face(s, [hx(236.0), hy(282.0), hx(200.0), hy(200.0)]);
-            if s.chr >= 8 {
-                log::error!(
-                    "GAP: the Status window of an aeon (its plates by the menu script) is not ported"
-                );
-                return false;
-            }
             self.equipment(s, dx);
             self.overdrive(s, dx);
             self.player_plate(&s.plate, hx(210.0) + dx, hy(165.0));
             self.c.finish();
-            true
         }
 
         /// 8d32b0: the face, and while the character changes the next one sliding in over it.
@@ -782,13 +803,19 @@ mod paint {
         /// TOMenuDrawCrossStatusPlayerPlate (8ff490) for a character: the plate (with its running pattern in the
         /// party), the name, HP and MP, the sphere level and the AP to the next.
         pub(in super::super) fn player_plate(&mut self, s: &super::PlayerPlate, x: f32, y: f32) {
-            if s.in_party {
-                self.shape(-3, [x, y, hx(1110.0), hy(72.0)], [0.0, 0.0, 1110.0, 72.0], PLAIN, PLAIN);
+            let running = |d: &mut Self| {
                 let (w, h) = (hx(250.0), hy(64.0));
-                self.pattern([x, y, w, h], [0.0, 64.0], [50.0, -20.0], 0x00c5_6870, 0x1ac5_6870);
-                self.pattern([x + w, y, w, h], [250.0, 64.0], [50.0, -20.0], 0x1ac5_6870, 0x00c5_6870);
-                self.pattern([x, y, w, h], [300.0, 64.0], [-80.0, -10.0], 0x00c5_6870, 0x33c5_6870);
-                self.pattern([x + w, y, w, h], [550.0, 64.0], [-80.0, -10.0], 0x33c5_6870, 0x00c5_6870);
+                d.pattern([x, y, w, h], [0.0, 64.0], [50.0, -20.0], 0x00c5_6870, 0x1ac5_6870);
+                d.pattern([x + w, y, w, h], [250.0, 64.0], [50.0, -20.0], 0x1ac5_6870, 0x00c5_6870);
+                d.pattern([x, y, w, h], [300.0, 64.0], [-80.0, -10.0], 0x00c5_6870, 0x33c5_6870);
+                d.pattern([x + w, y, w, h], [550.0, 64.0], [-80.0, -10.0], 0x33c5_6870, 0x00c5_6870);
+            };
+            if s.aeon.is_some() {
+                let uv = [0.0, 0.0, 1.0, 71.0 / 1024.0];
+                self.summon_strip([x, y, hx(1110.0), hy(70.0)], uv);
+            } else if s.in_party {
+                self.shape(-3, [x, y, hx(1110.0), hy(72.0)], [0.0, 0.0, 1110.0, 72.0], PLAIN, PLAIN);
+                running(self);
             } else {
                 self.shape(-3, [x, y, hx(1110.0), hy(72.0)], [0.0, 700.0, 1110.0, 772.0], PLAIN, PLAIN);
             }
@@ -799,7 +826,45 @@ mod paint {
                 PLAIN,
                 PLAIN,
             );
+            if s.aeon.is_some() {
+                running(self);
+            }
             self.c.finish();
+            if let Some(a) = &s.aeon {
+                match &a.fallen {
+                    // 8ceb00.
+                    Some(plate) => self.aeon_plate(plate, x.trunc(), y.trunc()),
+                    None => self.name_and_points(s, x, y),
+                }
+                self.overdrive_part(a.overdrive, x, y);
+                return;
+            }
+            self.name_and_points(s, x, y);
+            self.level_part(s, x, y);
+        }
+
+        /// The overdrive of an aeon's plate.
+        fn overdrive_part(&mut self, (value, full): (i32, i32), x: f32, y: f32) {
+            self.shape(
+                -1,
+                [hx(1102.0) + x, hy(4.0) + y, hx(332.0), hy(32.0)],
+                [274.0, 61.0, 606.0, 93.0],
+                PLAIN,
+                PLAIN,
+            );
+            self.shape(
+                400,
+                [hx(1136.0) + x, hy(8.0) + y, hx(201.0), hy(24.0)],
+                [0.0625, 0.456_054_7, 0.334_960_94, 0.492_187_5],
+                PLAIN,
+                PLAIN,
+            );
+            self.bar([hx(1130.0) + x, hy(40.0) + y, hx(350.0), hy(8.0)], value, full);
+            self.c.finish();
+        }
+
+        /// The plate's name, HP and MP.
+        fn name_and_points(&mut self, s: &super::PlayerPlate, x: f32, y: f32) {
             let f = self.f;
             f.text(self.c, &s.name, [hx(160.0) + x, hy(9.0) + y], s.name_colour, 0.82);
             let eleventh = self.language == ELEVENTH;
@@ -825,6 +890,13 @@ mod paint {
             self.c.finish();
             let mp = format!("{:4}/{:4}", s.mp.0, s.mp.1);
             f.easy_text(self.c, &mp, [hx(625.0) + x + dn, hy(36.0) + y], NUMBER, 0.68, 0.0, self.language);
+        }
+
+        /// A character's plate: the sphere level and the AP to the next.
+        fn level_part(&mut self, s: &super::PlayerPlate, x: f32, y: f32) {
+            let f = self.f;
+            let eleventh = self.language == ELEVENTH;
+            let dx = if eleventh { 22.0 } else { 0.0 };
             self.shape(
                 200,
                 [hx(1096.0) + x, hy(2.0) + y, hx(384.0), hy(28.0)],
@@ -866,14 +938,14 @@ mod paint {
 
         /// TkMn2MainStatusPlayerStatus: the eight stats in two columns, coming up with the window; the buttons'
         /// line at the bottom.
-        fn stats(&mut self, s: &StatusView, way: i32) {
+        fn stats(&mut self, s: &StatusView, way: i32, lower: i32) {
             let m = (ratio_back(way) * 0xd0) >> 12;
             let (mut x, mut y) = (hx(210.0).trunc() as i32, hy(552.0).trunc() as i32);
             for (i, (label, value)) in s.stats.iter().enumerate() {
                 if i == 4 {
                     (x, y) = (hx(970.0).trunc() as i32, hy(552.0).trunc() as i32);
                 }
-                let at = [x as f32, (y + move_down(m, i as i32 & 3)) as f32];
+                let at = [x as f32, (y + move_down(m, i as i32 & 3) + lower) as f32];
                 self.stat(at, label, *value);
                 y = (hy(81.0) + y as f32).trunc() as i32;
             }
