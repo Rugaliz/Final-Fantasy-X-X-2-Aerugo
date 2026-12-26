@@ -147,6 +147,8 @@ pub struct Layer2dSnapshot {
     pub prebg_scene: usize,
     pub prebg_layers: Vec<aerugo_sim::field::pre_bg::Layer2d>,
     pub windows: Vec<WindowSnapshot>,
+    /// What FFX-2's windows draw.
+    pub ffx2_windows: Option<std::sync::Arc<Vec<aerugo_sim::ffx2::window::draw::Piece>>>,
     pub shapes: Vec<aerugo_sim::field::shapes::ShapeDraw2d>,
     /// The guide map while it shows.
     pub guide_map: Option<std::sync::Arc<aerugo_sim::field::guide_map::Shown>>,
@@ -184,7 +186,9 @@ impl Layer2dSnapshot {
             .filter(|(_, w)| w.to.frame.on || w.to.text.on)
             .map(|(i, w)| {
                 let (f, t) = (&w.to.frame, &w.to.text);
-                let message = w.message.and_then(|m| st.messages.get(m));
+                // (FFX-2's texts go through its own module.)
+                let ffx2 = st.ffx2_windows.tables.is_some();
+                let message = w.message.filter(|_| !ffx2).and_then(|m| st.messages.get(m));
                 let page = message.map(|_| aerugo_sim::field::msg_to::page_expanded(st, image, i));
                 let whole = message.map(|_| aerugo_sim::field::msg_to::text_expanded(st, image, i));
                 WindowSnapshot {
@@ -250,6 +254,7 @@ impl Layer2dSnapshot {
             prebg_scene: st.pre_bg.current,
             prebg_layers: st.pre_bg.remaster.clone(),
             windows,
+            ffx2_windows: st.ffx2_windows.tables.is_some().then(|| st.ffx2_windows.drawn.clone()),
             shapes: st.shapes.draws(&event.vm.memory, st.scene.unwrap_or(0)),
             film: st.globals.film.quads.clone(),
             guide_map: st.guide_map.as_ref().and_then(|m| m.shown.clone()),

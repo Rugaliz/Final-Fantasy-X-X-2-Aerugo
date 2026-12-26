@@ -4,19 +4,21 @@
 
 use std::collections::HashMap;
 
+use aerugo_formats::Game;
 use aerugo_formats::dxbc::ResourceKind;
 use aerugo_gfx::game::{
     BufferHandle, GameDraw, GameFrame, GameOp, ImageRef, IndexBinding, SamplerDesc, Stage, TargetRef,
     VertexBinding,
 };
 use aerugo_gfx::{Renderer, TextureHandle};
+use aerugo_sim::rules::Rules;
 use aerugo_sim::ui2d::{Canvas, Draw, HD_H, HD_W, Shading};
 use aerugo_vfs::Vfs;
 use glam::Mat4;
 
 use super::{ProgramKey, Programs, Value, render_state};
 
-const SHADERS: &str = "ffx_data/gamedata/ps3data/shaders/d3d11";
+const SHADERS: &str = "gamedata/ps3data/shaders/d3d11";
 
 /// The 2D layer's sampler, anisotropic: the menu manager's geometry repeats its textures (the scene's own
 /// sampler, wrap mode 1 on every axis); the pre-rendered pictures and the Flash pieces are clamped.
@@ -141,9 +143,10 @@ impl UiRenderer {
             let t = renderer.create_texture(&desc).map_err(|e| log::warn!("2D layer: {path}: {e:#}")).ok();
             self.textures.insert(path, t);
         }
+        let data = Rules::of(canvas.shaders.unwrap_or(Game::Ffx)).remaster;
         let mut set_target = true;
         for d in canvas.draws.iter().filter(|d| !d.quads.is_empty()) {
-            if let Some(draw) = self.one(vfs, renderer, programs, d, lang, size, area, frame) {
+            if let Some(draw) = self.one(vfs, renderer, programs, d, data, lang, size, area, frame) {
                 if set_target {
                     frame.ops.push(GameOp::SetTargets { colors: vec![TargetRef::Output], depth: None });
                     set_target = false;
@@ -166,6 +169,7 @@ impl UiRenderer {
         renderer: &mut Renderer,
         programs: &mut Programs,
         d: &Draw,
+        data: &str,
         lang: &str,
         size: (u32, u32),
         area: (u32, u32),
@@ -177,7 +181,7 @@ impl UiRenderer {
             Shading::Font => "optimizedfontshader",
         };
         let key = ProgramKey {
-            cluster: format!("{SHADERS}/{effect}.fx.phyre"),
+            cluster: format!("{data}/{SHADERS}/{effect}.fx.phyre"),
             // (The guide map's list: PhyreScene DrawNormalUI 650cb0.)
             pass: if d.guide_corner.is_some() { "ScissorPass" } else { "Transparent" }.into(),
             shader: 0,

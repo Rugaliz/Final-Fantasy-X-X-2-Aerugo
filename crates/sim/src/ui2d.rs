@@ -59,6 +59,11 @@ pub enum Image {
         page: u8,
         shadow: bool,
     },
+    /// The same of FFX-2's font.
+    Ffx2Font {
+        page: u8,
+        shadow: bool,
+    },
     /// A texture of the game data by its archive path (the pre-rendered background's layers).
     Asset(String),
     /// A bitmap of a Flash movie of the game data (the remaster's Iggy screens): the movie's path, the bitmap's id.
@@ -95,6 +100,10 @@ impl Image {
             Image::Font { page, shadow } => {
                 let kind = if *shadow { "shadow" } else { "font" };
                 format!("{root}/menu_{lang}/base_ftc/d3d11/{kind}_0_{page}.dds.phyre")
+            }
+            Image::Ffx2Font { page, shadow } => {
+                let kind = if *shadow { "shadow" } else { "font" };
+                format!("ffx-2_data/gamedata/ps3data/menu_{lang}/base_ftc/d3d11/{kind}_0_{page}.dds.phyre")
             }
             Image::Asset(path) => path.clone(),
             Image::Movie { path, bitmap } => format!("{MOVIE_PREFIX}{path}#{bitmap}"),
@@ -174,6 +183,8 @@ pub struct Canvas {
     pub frame_fills_window: bool,
     /// The pixels this frame's draws made ([`Image::Pixels`]), by key.
     pub pixels: Vec<(String, std::sync::Arc<aerugo_formats::swf::Pixels>)>,
+    /// The game whose menu shaders draw it (FFX's when none is said).
+    pub shaders: Option<aerugo_formats::Game>,
 }
 
 /// The corners of a box as the PS2 code passes them: top-left and bottom-right, each with texture coordinates
@@ -435,6 +446,12 @@ impl Canvas {
             Vertex { pos: [hx(a.x), hy(a.y)], uv: [a.u, 1.0 - a.v], color: shade(c3) },
         ];
         let shading = if image.is_some() { Shading::Textured } else { Shading::Plain };
+        let d = self.run_draw(shading, image);
+        self.draws[d].quads.push(quad);
+    }
+
+    /// A quad already on the screen, drawn after everything before it.
+    pub fn push_quad(&mut self, shading: Shading, image: Option<Image>, quad: [Vertex; 4]) {
         let d = self.run_draw(shading, image);
         self.draws[d].quads.push(quad);
     }

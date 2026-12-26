@@ -562,7 +562,7 @@ impl FieldView {
         let mut v = FieldView::game(lang);
         v.opening_due = false;
         v.pending_open = table.event_script(usize::from(arrival.event));
-        v.pending_restore = Some(Restore::MapChange(start::new_game(arrival)));
+        v.pending_restore = Some(Restore::MapChange(start::new_game(arrival, vfs, lang)));
         Ok(v)
     }
 
@@ -3445,6 +3445,10 @@ fn message_windows(
     icons: aerugo_sim::button_icons::ButtonIcons,
 ) -> Vec<usize> {
     use aerugo_sim::msgwin;
+    if let Some(pieces) = &layer2d.ffx2_windows {
+        aerugo_sim::ffx2::window::draw::onto(canvas, pieces);
+        return layer2d.windows.iter().map(|w| w.index).collect();
+    }
     let mut metrics = *metrics;
     metrics.past_sides = layer2d.windows_past_sides;
     let mut drawn = Vec::new();

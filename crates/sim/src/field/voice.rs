@@ -8,14 +8,16 @@
 
 use std::collections::HashMap;
 
+use aerugo_formats::Game;
 use aerugo_formats::voice_map::{self, SyncEntry};
 use aerugo_script::natives::{Native, Natives};
-use aerugo_script::vm::Value;
+use aerugo_script::vm::{NativeCall, Value};
 use aerugo_vfs::Vfs;
 
 use super::FieldState;
 
 const ROOT: &str = "ffx_data/gamedata/ps3data";
+const FFX2_ROOT: &str = "ffx-2_data/gamedata/ps3data";
 
 /// A stage's frame count from the sync list, and whether it is counting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -50,6 +52,8 @@ pub struct VoiceState {
     /// The language's master version (the language type's +0: 0 Japanese, 1 the western versions, 3 Korean /
     /// Chinese; the voice layer's +8, 707080).
     pub master_version: u32,
+    /// The game whose voices they are (FFX's when none is said).
+    pub game: Option<Game>,
     /// Events 0x189–0x18e put every voice in one project from then on.
     pub single_project: bool,
     sync_list: Option<Vec<SyncEntry>>,
@@ -72,6 +76,7 @@ impl Default for VoiceState {
             japanese: false,
             // (Set from the text's language at each event's load.)
             master_version: 1,
+            game: None,
             single_project: false,
             sync_list: None,
             names: None,
@@ -86,10 +91,15 @@ impl VoiceState {
         if self.japanese { "jp" } else { "us" }
     }
 
+    fn root(&self) -> &'static str {
+        if self.game == Some(Game::Ffx2) { FFX2_ROOT } else { ROOT }
+    }
+
     /// The sync list's frames for a voice's stage.
     fn sync_frames(&mut self, vfs: Option<&Vfs>, voice: i32, stage: u32) -> i32 {
         if self.sync_list.is_none() {
-            let path = format!("{ROOT}/syncdata/syncvoicelist.txt");
+            let root = self.root();
+            let path = format!("{root}/syncdata/syncvoicelist.txt");
             self.sync_list = Some(
                 vfs.and_then(|v| v.read(&path).ok())
                     .and_then(|d| voice_map::parse_sync(&d))
@@ -103,15 +113,18 @@ impl VoiceState {
     /// event's project in the voice's slot (its name's first two digits; slot 0 in event 0x10e and once events
     /// 0x189–0x18e came), or the battle project for the battle voices; the project's bank and the name.
     pub fn locate(&mut self, vfs: &Vfs, event: u16, voice: i32) -> Option<(String, String)> {
-        let lang = self.lang();
+        let (lang, root) = (self.lang(), self.root());
         if self.names.is_none() {
-            let d = vfs.read(&format!("{ROOT}/sound_pc/voice/voiceidmapper.txt")).ok();
+            let d = vfs.read(&format!("{root}/sound_pc/voice/voiceidmapper.txt")).ok();
             self.names =
                 Some(d.and_then(|d| voice_map::parse_ml(&d)).unwrap_or_default().into_iter().collect());
         }
         if self.projects.is_none() {
-            let d = vfs.read(&format!("{ROOT}/sound_pc/voice/{lang}/voicefevmapper.txt")).ok();
+            let d = vfs.read(&format!("{root}/sound_pc/voice/{lang}/voicefevmapper.txt")).ok();
             self.projects = Some(d.and_then(|d| voice_map::parse_ml(&d)).unwrap_or_default());
+        }
+        if self.game == Some(Game::Ffx2) {
+            return self.locate_ffx2(event, voice as u32);
         }
         if (0x189..=0x18e).contains(&event) {
             self.single_project = true;
@@ -135,6 +148,30 @@ impl VoiceState {
                 .clone()
         };
         let fev = format!("{ROOT}/sound_pc/voice/{lang}/{project}.fev");
+        Some((format!("{}00.fsb", aerugo_formats::fev::bank_prefix(&fev)), name))
+    }
+
+    /// The same in FFX-2: a chapter's voices are in two projects, the later scenes' in the second; two events have one
+    /// of their own.
+    fn locate_ffx2(&self, event: u16, voice: u32) -> Option<(String, String)> {
+        /// The first scene of each chapter's second project.
+        const SECOND_HALF: [i32; 10] = [10, 50, 32, 28, 12, 35, 35, 2, 26, 1];
+        let lang = self.lang();
+        let name = self.names.as_ref()?.get(&voice)?.clone();
+        let project = if voice > 0x1d52_0000 {
+            format!("ffx2_{lang}_voice_btl")
+        } else {
+            let single = event == 0x153 || event == 0x58 && !self.japanese;
+            let n = name.as_bytes();
+            let chapter = voice_map::slot(*n.first()?, *n.get(1)?);
+            let scene = voice_map::slot(*n.get(2)?, *n.get(3)?);
+            let second =
+                usize::try_from(chapter).ok().and_then(|c| SECOND_HALF.get(c)).is_some_and(|&s| s <= scene);
+            let wanted = format!("{chapter:02}_{}", if second { 2 } else { 1 });
+            let mut projects = self.projects.as_ref()?.iter().filter(|(e, _)| u32::from(event) == *e);
+            projects.find(|(_, p)| single || p.ends_with(&wanted))?.1.clone()
+        };
+        let fev = format!("{}/sound_pc/voice/{lang}/{project}.fev", self.root());
         Some((format!("{}00.fsb", aerugo_formats::fev::bank_prefix(&fev)), name))
     }
 
@@ -186,6 +223,75 @@ impl VoiceState {
     }
 }
 
+/// FFX-2's 00d5 to 00d7: a voice stands by, starts, stops. Its waits are the sync list's and the sample's length, as in
+/// FFX; the sound itself is not played yet.
+pub fn register_ffx2(n: &mut Natives<FieldState>) {
+    n.register(
+        0x00D5,
+        Native {
+            init: Some(|g, c| {
+                let v = c.stack.pop_int();
+                c.scratch[0] = v;
+                g.voice.voice = v;
+                g.voice.standby = Countdown::set(g.voice.sync_frames(g.vfs.as_ref(), v, 1));
+            }),
+            wait: Some(standby_wait),
+            result: Some(|g, _| {
+                g.voice.standby_pending = true;
+                Value::Int(0)
+            }),
+        },
+    );
+    n.register(
+        0x00D6,
+        Native {
+            init: Some(|g, _| {
+                g.voice.start = Countdown::set(g.voice.sync_frames(g.vfs.as_ref(), g.voice.voice, 2));
+                g.voice.start_delay = -1;
+            }),
+            wait: Some(|g, _| {
+                let s = &mut g.voice.start;
+                if s.on && s.frames > 0 {
+                    s.frames -= 1;
+                    return 0;
+                }
+                *s = Countdown::default();
+                5
+            }),
+            result: Some(|g, _| {
+                let (v, vfs) = (g.voice.voice, g.vfs.clone());
+                g.voice.standby_pending = false;
+                g.voice.playing = g.voice.length_ticks(vfs.as_ref(), g.event_number.unwrap_or(0), v).max(1);
+                log::error!("GAP: voice {v} is not heard (its {} frames are waited)", g.voice.playing);
+                g.voice.status.on = g.voice.status.frames != 0;
+                g.voice.sync = Countdown::set(g.voice.sync_frames(vfs.as_ref(), v, 3));
+                Value::Int(0)
+            }),
+        },
+    );
+    n.register(
+        0x00D7,
+        Native::result(|g, _| {
+            g.voice.playing = 0;
+            Value::Int(0)
+        }),
+    );
+}
+
+/// 00d5's wait: the sync list's frames, or no character read running.
+fn standby_wait(g: &mut FieldState, _: &mut NativeCall<'_>) -> u32 {
+    let s = &mut g.voice.standby;
+    if s.on {
+        if s.frames > 0 {
+            s.frames -= 1;
+            return 0;
+        }
+        *s = Countdown::default();
+        return 5;
+    }
+    if g.chr_read_mask != 0 { 0 } else { 5 }
+}
+
 /// What a battle's scripts ask of the voice layer (natives 7064 / 7065): a voice stood by (887570:
 /// SndStandbyStream, sound command 0x10) or the one standing by started (887630 → 67a770(0x3f, 0x7f): sound
 /// command 0x0f), which then plays for its length.
@@ -220,18 +326,7 @@ pub fn register(n: &mut Natives<FieldState>) {
                 let f = g.voice.sync_frames(g.vfs.as_ref(), v, 1);
                 g.voice.standby = Countdown::set(f);
             }),
-            wait: Some(|g, _| {
-                let s = &mut g.voice.standby;
-                if s.on {
-                    if s.frames > 0 {
-                        s.frames -= 1;
-                        return 0;
-                    }
-                    *s = Countdown::default();
-                    return 5;
-                }
-                if g.chr_read_mask != 0 { 0 } else { 5 }
-            }),
+            wait: Some(standby_wait),
             result: Some(|g, _| {
                 if !g.voice.standby_pending {
                     // 887570: SndStandbyStream (sound command 0x10: the voice layer reads the voice).

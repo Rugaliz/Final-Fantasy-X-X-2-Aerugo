@@ -15,6 +15,8 @@
 //! rate n, {09:c0+n} waits n frames.
 
 use super::{FieldState, Window};
+use crate::ffx2::window;
+use aerugo_formats::Game;
 
 /// Frame handlers by state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1064,6 +1066,9 @@ pub fn open(g: &mut FieldState, w: usize, image: &[u8]) {
 
 /// msg_close: unless closed or closing, the event side's state 3 and the frame and text close.
 pub fn close(g: &mut FieldState, w: usize) {
+    if g.game == Some(Game::Ffx2) {
+        return window::close(g, w);
+    }
     let win = &mut g.windows[w];
     if matches!(win.atel_state, 0 | 3) {
         return;
@@ -1084,6 +1089,9 @@ pub fn close(g: &mut FieldState, w: usize) {
 /// The frame's and the text's closing, whatever the script side's state (906ba0 / 8b5810: each that is on goes to
 /// its state 3 and that handler).
 pub fn close_frame_and_text(g: &mut FieldState, w: usize) {
+    if g.game == Some(Game::Ffx2) {
+        return window::close_now(g, w);
+    }
     let to = &mut g.windows[w].to;
     if to.frame.on {
         to.frame.state = 3;
@@ -1134,9 +1142,11 @@ pub fn waiting(g: &FieldState) -> u8 {
 pub fn status(g: &mut FieldState) {
     let mut active = 0;
     let mut choice_up = false;
+    // (In three of FFX-2's scenes a choice leaves the player's control alone.)
+    let holds = g.game != Some(Game::Ffx2) || !matches!(g.event_number, Some(0x15f | 0x22a | 0x28d));
     for (i, w) in g.windows.iter_mut().enumerate() {
         w.atel_state = if w.to.frame.state == 4 { 0 } else { w.to.frame.state };
-        if w.atel_state != 0 && w.mode & 2 != 0 {
+        if w.atel_state != 0 && w.mode & 2 != 0 && holds {
             choice_up = true;
         }
         if w.atel_state == 2 && w.mode & 0x32 != 0 {
@@ -1161,6 +1171,9 @@ pub fn status(g: &mut FieldState) {
     }
     for (i, w) in g.windows.iter_mut().enumerate() {
         w.to.active = i == active;
+    }
+    if g.game == Some(Game::Ffx2) {
+        window::activate(g, active);
     }
 }
 
@@ -1248,6 +1261,11 @@ fn advance(t: &mut Text, speed: f32) {
 /// The message module's frame: the menu pad, then each open window's frame and text steps and the active
 /// window's input.
 pub fn step(g: &mut FieldState, held: u32, image: &[u8]) {
+    if g.game == Some(Game::Ffx2) {
+        let stick = g.input.stick;
+        g.menu_pad.frame(held, stick);
+        return window::step(g, g.menu_pad.pressed, image);
+    }
     let stick = g.input.stick;
     g.menu_pad.frame(held, stick);
     let speed = g.globals.reveal_speed[0];
@@ -1402,6 +1420,9 @@ fn choose(c: &mut Choice, pressed: u32, repeat: u32) -> Option<i32> {
 /// The draw pass's effects on the reveal (TODrawMessageWindow → the text draw → TOSetDrawInfo): the page's
 /// elements up to the shown count; at speed 0 each drawn glyph shows the next.
 pub fn draw_pass(g: &mut FieldState, image: &[u8]) {
+    if g.game == Some(Game::Ffx2) {
+        return window::draw_pass(g, image);
+    }
     let settings =
         image.get(SETTINGS..SETTINGS + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     for w in 0..g.windows.len() {

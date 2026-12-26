@@ -1103,6 +1103,8 @@ pub struct FieldState {
     pub map_without_objects: bool,
     pub actors: Vec<Actor>,
     pub windows: [Window; 8],
+    /// FFX-2's message module.
+    pub ffx2_windows: crate::ffx2::window::Windows,
     pub camera: CameraState,
     /// The event camera system's memory.
     pub cam: crate::event_camera::CamMem,
@@ -2421,14 +2423,17 @@ pub fn message_from_bytes(bytes: Vec<u8>, word: u16, charset: &Charset) -> Messa
     Message { text, raw: text::to_display(&tokens), choices: (word >> 8) as u8, word, bytes }
 }
 
-pub fn decode_event_text(data: &[u8], charset: &Charset) -> Vec<Message> {
+/// An event's messages. FFX-2's table has two more bits of a text's place in the word after it (FFX's texts are short
+/// enough without).
+pub fn decode_event_text(data: &[u8], charset: &Charset, game: Game) -> Vec<Message> {
     let Some(first) = data.get(0..2).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]]))) else {
         return Vec::new();
     };
     (0..first / 8)
         .map(|i| {
             let word = |k: usize| data.get(k..k + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
-            let off = usize::from(word(i * 8));
+            let far = if game == Game::Ffx2 { usize::from(word(i * 8 + 2) >> 4 & 3) << 16 } else { 0 };
+            let off = usize::from(word(i * 8)) | far;
             let bytes = text::string_at(data, off).unwrap_or_default().to_vec();
             message_from_bytes(bytes, word(i * 8 + 2), charset)
         })
@@ -3410,6 +3415,12 @@ impl FieldState {
             "GAP: the workers' turns, the camera's channels, the push of bodies, the scene's set-up and lighting run as \
              FFX's (not compared with FFX-2's yet)"
         );
+        if crate::ffx2::window::has_rules(self.event_number) {
+            log::error!(
+                "GAP: event {:?} has rules of its own for its message windows' places and sizes",
+                self.event_number
+            );
+        }
         if self.map_effects_waiting {
             log::error!(
                 "GAP: the map's particle programs (FFX-2's are not compared with FFX's yet) do not run"
@@ -4068,12 +4079,16 @@ impl Event {
             && let Ok(cs) = vfs.read(&text::charset_path(game, lang)).map(|b| Charset::parse(&b))
             && let Ok(cs) = cs
         {
-            state.messages = decode_event_text(&bytes, &cs);
+            state.messages = decode_event_text(&bytes, &cs, game);
             state.charset = Some(std::sync::Arc::new(cs.clone()));
             state.texts.event = Some(bytes.clone().into());
         }
-        if game == Game::Ffx {
-            state.read_text_tables(vfs, lang);
+        match game {
+            Game::Ffx => state.read_text_tables(vfs, lang),
+            Game::Ffx2 => {
+                state.ffx2_windows.tables =
+                    crate::ffx2::window::Tables::read(vfs, lang).map(std::sync::Arc::new);
+            }
         }
         // An event loads the map its header names.
         let table = FileTable::of(vfs, game);
@@ -4128,6 +4143,7 @@ impl Event {
         state.language_type = language_type(lang);
         state.language_region = language_region(lang);
         state.voice.master_version = state.language_region;
+        state.voice.game = Some(game);
         state.page_switch = (0, -1, -1);
         state.distortion.reset();
         if file_base != 0
@@ -5908,7 +5924,7 @@ impl Event {
         };
         let texts = vfs.read(&format!("ffx_ps2/ffx/master/new_{code}pc/menu/menumain.bin")).ok();
         let messages = match (texts, self.state.charset.as_deref()) {
-            (Some(t), Some(cs)) => decode_event_text(&t, cs),
+            (Some(t), Some(cs)) => decode_event_text(&t, cs, self.state.game.unwrap_or(Game::Ffx)),
             _ => {
                 log::error!("GAP: the menu's texts (new_{code}pc/menu/menumain.bin) do not read");
                 Vec::new()
@@ -6396,7 +6412,7 @@ impl FieldState {
             && let (Some(t), Some(items)) =
                 (self.battle_state.as_ref().and_then(|b| b.texts.clone()), self.items.as_ref())
         {
-            self.messages = decode_event_text(&t, &items.charset);
+            self.messages = decode_event_text(&t, &items.charset, Game::Ffx);
         }
     }
 

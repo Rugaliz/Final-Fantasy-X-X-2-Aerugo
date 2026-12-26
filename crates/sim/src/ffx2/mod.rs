@@ -8,6 +8,7 @@
 pub mod natives;
 mod same_natives;
 pub mod start;
+pub mod window;
 
 #[cfg(test)]
 mod tests {
@@ -27,7 +28,7 @@ mod tests {
         let script = table.event_script(usize::from(at.event)).expect("its script");
         let mut event =
             Event::load(&vfs, Game::Ffx2, &script, aerugo_vfs::Language::English).expect("it opens");
-        event.restore(&start::new_game(at));
+        event.restore(&start::new_game(at, &vfs, aerugo_vfs::Language::English));
         for _ in 0..steps {
             event.step(Input::default());
         }
@@ -62,5 +63,54 @@ mod tests {
         let player = e.state.player.expect("a player");
         assert_eq!((e.state.actors[player].model, e.state.user_control), (Some(1), true));
         assert_eq!(e.vm.faults, vec![]);
+    }
+
+    /// Luca's first scene: its line in a window, for as long as its voice lasts, then the jump to the stadium's steps.
+    #[test]
+    fn the_first_scene_speaks_and_goes_on() {
+        let Some(mut e) = run("open0000", 0) else { return };
+        let mut shown = Vec::new();
+        for _ in 0..400 {
+            e.step(Input::default());
+            let r = &e.state.ffx2_windows.records[0];
+            if r.on && r.count > 0 && r.shown == r.count {
+                shown.push((r.count, r.at.map(f32::round), r.size.map(f32::round)));
+            }
+            if e.state.jump.is_some() {
+                break;
+            }
+        }
+        assert_eq!(e.state.jump, Some((0xb9, 0)));
+        // ("Rikku" and the separator, then "Hold still!"; the original's own code gives the same place and size.)
+        assert!(shown.len() > 30 && shown.iter().all(|s| *s == shown[0]), "{shown:?}");
+        assert_eq!(e.vm.faults, vec![]);
+    }
+
+    /// Windows as the original's own code opens them, run offline (re/tools/emu/x2_window.py).
+    #[test]
+    fn windows_go_where_the_originals_do() {
+        use super::window;
+        let Some(mut e) = run("open0000", 0) else { return };
+        // Message, x, y, align, frame type, flags: the corner, the centre and the size.
+        type Case = ([i32; 6], [f32; 2], [f32; 2], [f32; 2]);
+        const CASES: [Case; 5] = [
+            ([1, 256, 448, 4, 1, 0x401], [148.081, 352.474], [256.0, 367.174], [215.838, 29.4]),
+            ([1, 20, 20, 0, 0, 0], [41.4, 33.2], [149.194, 57.74], [215.587, 49.08]),
+            ([1, 500, 400, 3, 0, 0], [253.413, 332.794], [361.206, 357.334], [215.587, 49.08]),
+            ([9, 100, 300, 1, 0, 0], [100.0, 267.96], [185.241, 283.98], [170.482, 32.04]),
+            ([1, 100, 300, 0, 1, 0x401], [100.0, 300.0], [207.794, 325.54], [215.587, 51.08]),
+        ];
+        let image = e.vm.memory.global[0].clone();
+        let g = &mut e.state;
+        for ([message, x, y, align, style, flags], at, centre, size) in CASES {
+            g.ffx2_windows.records = Default::default();
+            let win = &mut g.windows[0];
+            (win.message, win.x, win.y, win.align) = (Some(message as usize), x, y, align);
+            (win.style, win.flags) = (Some(style as u8), flags as u32);
+            window::open(g, 0, &image, 0);
+            let r = &g.ffx2_windows.records[0];
+            let near = |a: [f32; 2], b: [f32; 2]| (0..2).all(|k| (a[k] - b[k]).abs() < 1e-3);
+            assert!(near(r.at, at) && near(r.centre, centre) && near(r.size, size), "{message} {r:?}");
+        }
     }
 }

@@ -1,7 +1,7 @@
 //! FFX-2's natives: which of FFX's serve it, and its own.
 
 use aerugo_script::natives::{Native, Natives};
-use aerugo_script::vm::Value;
+use aerugo_script::vm::{NativeCall, Value, WAIT_DONE};
 
 use super::same_natives::SAME_CODE;
 use crate::field::{FieldState, worker_natives};
@@ -147,6 +147,8 @@ pub fn register(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
+    register_messages(n);
+    crate::field::voice::register_ffx2(n);
     // 400a(v): the motion blur at v / 128; a blur already on goes on with the frame it kept.
     n.register(
         0x400A,
@@ -163,6 +165,126 @@ pub fn register(n: &mut Natives<FieldState>) {
     );
 }
 
+/// The window a native names.
+fn window(c: &mut NativeCall<'_>) -> usize {
+    c.stack.pop_int().clamp(0, 7) as usize
+}
+
+/// The message windows' natives.
+fn register_messages(n: &mut Natives<FieldState>) {
+    // 0064(window, message): the text, and its choices and digits.
+    n.register(
+        0x0064,
+        Native::result(|g, c| {
+            let message = c.stack.pop_int();
+            let win = &mut g.windows[window(c)];
+            g.last_text = message;
+            win.message = usize::try_from(message).ok();
+            win.entry_counts = win.message.and_then(|m| g.messages.get(m)).map_or(0, |m| m.word);
+            Value::Int(0)
+        }),
+    );
+    // 0065(window, x, y, align).
+    n.register(
+        0x0065,
+        Native::result(|g, c| {
+            let (align, y, x) = (c.stack.pop_int(), c.stack.pop_int(), c.stack.pop_int());
+            let win = &mut g.windows[window(c)];
+            (win.x, win.y, win.align) = (x, y, align);
+            Value::Int(0)
+        }),
+    );
+    // 006a(window, mode): the window opens.
+    n.register(
+        0x006A,
+        Native::result(|g, c| {
+            let mode = c.stack.pop_int();
+            let w = window(c);
+            super::window::open(g, w, &c.memory.global[0], mode as u32);
+            Value::Int(w as i32)
+        }),
+    );
+    // 006b(window): it closes.
+    n.register(
+        0x006B,
+        Native::result(|g, c| {
+            let w = window(c);
+            super::window::close(g, w);
+            if g.event_number == Some(0x78) {
+                log::error!("GAP: what closing a window counts for in event 0x78");
+            }
+            Value::Int(w as i32)
+        }),
+    );
+    // 0256(window): its text leans.
+    n.register(
+        0x0256,
+        Native::result(|g, c| {
+            let w = window(c);
+            g.windows[w].extra_text_flags = 0x1000;
+            Value::Int(w as i32)
+        }),
+    );
+    // 008f(window): not shown, or shown with its text all shown.
+    n.register(
+        0x008F,
+        Native::result(|g, c| {
+            let win = &g.windows[window(c)];
+            Value::Int(i32::from(win.atel_state != 1 && (win.atel_state != 2 || win.text_state() == 3)))
+        }),
+    );
+    // 0084(window, flag), 007c(window): the player has read it and it closes; with the flag the wait goes on until it
+    // has closed.
+    n.register(
+        0x0084,
+        Native {
+            init: Some(|g, c| {
+                let flag = c.stack.pop_int();
+                let w = window(c);
+                message_wait(g, c, w, flag);
+            }),
+            wait: Some(message_waits),
+            result: Some(message_read),
+        },
+    );
+    n.register(
+        0x007C,
+        Native {
+            init: Some(|g, c| {
+                let w = window(c);
+                message_wait(g, c, w, 0);
+            }),
+            wait: Some(message_waits),
+            result: Some(message_read),
+        },
+    );
+}
+
+fn message_wait(g: &mut FieldState, c: &mut NativeCall<'_>, w: usize, flag: i32) {
+    (c.scratch[0], c.scratch[1]) = (w as i32, flag);
+    g.windows[w].mode |= 0x10;
+}
+
+fn message_waits(g: &mut FieldState, c: &mut NativeCall<'_>) -> u32 {
+    use crate::workers::state::ADVANCE_PRESSED;
+    let w = c.scratch[0] as usize;
+    match g.windows[w].atel_state {
+        0 | 4 => WAIT_DONE,
+        3 if c.scratch[1] == 0 => WAIT_DONE,
+        2 if g.windows[w].text_state() == 3 && g.workers.sys.state & ADVANCE_PRESSED != 0 => {
+            super::window::close(g, w);
+            g.workers.sys.state &= !ADVANCE_PRESSED;
+            0
+        }
+        _ => 0,
+    }
+}
+
+fn message_read(g: &mut FieldState, c: &mut NativeCall<'_>) -> Value {
+    super::window::close(g, c.scratch[0] as usize);
+    Value::Int(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,8 +298,8 @@ mod tests {
         let lacking: Vec<_> = READ_AS_SAME.iter().filter(|&&id| !n.implemented(id)).collect();
         assert!(lacking.is_empty(), "read as FFX's but FFX has none: {lacking:04x?}");
         register(&mut n);
-        // A message's opening differs (006a), a wait does not (0000).
-        assert!(n.implemented(0x0000) && !n.implemented(0x006A));
+        // A choice's wait differs (007d) and is not here, a plain one does not (0000).
+        assert!(n.implemented(0x0000) && !n.implemented(0x007D));
     }
 
     #[test]
