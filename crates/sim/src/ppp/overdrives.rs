@@ -165,6 +165,11 @@ pub enum Overdrive {
     ZanmatoShort,
     /// 0473, Sin's Giga-Graviton ([`super::giga_graviton`]).
     GigaGraviton,
+    /// 0163, Shiva's Heavenly Strike ([`super::heavenly_strike`]).
+    HeavenlyStrike,
+    /// 0165, Shiva's Diamond Dust ([`super::diamond_dust`]), and its short form 0606.
+    DiamondDust,
+    DiamondShort,
     Bursts,
     GroundPart,
     Pair,
@@ -204,6 +209,7 @@ pub enum Handler {
     ShellEnd(super::shell_end::ShellStep),
     /// 0473's.
     Graviton(super::giga_graviton::GravitonStep),
+    Diamond(super::diamond_dust::DiamondStep),
     /// 0431's.
     Kozuka(super::kozuka::KozukaStep),
     /// 0432's.
@@ -373,6 +379,12 @@ impl Overdrive {
         }
         if self == Overdrive::BahamutFoeSummon {
             return super::bahamut_summon::BahamutStep::of_foe(addr).map(Bahamut);
+        }
+        if self == Overdrive::DiamondDust {
+            return super::diamond_dust::DiamondStep::of(addr).map(Diamond);
+        }
+        if self == Overdrive::DiamondShort {
+            return super::diamond_dust::DiamondStep::of_short(addr).map(Diamond);
         }
         if self == Overdrive::ShivaSummon {
             return super::shiva_summon::ShivaStep::of(addr).map(Shiva);
@@ -1549,6 +1561,21 @@ pub fn layout(
             Overdrive::MagusFoeSummon,
             Layout { oef2: 0x1007_1f30, table: 0x1000_c7d8, work: 0x1014_e380, work_size: 0x4_0000 },
         ),
+        163 => {
+            let (own, toolkit, layout) = plain(
+                Overdrive::HeavenlyStrike,
+                Layout { oef2: 0x1000_7650, table: 0x1000_6080, work: 0x100c_59c0, work_size: 0x4_0000 },
+            );
+            (own, ToolkitLayout { ready_arg: 1, ..toolkit }, layout)
+        }
+        165 => plain(
+            Overdrive::DiamondDust,
+            Layout { oef2: 0x1005_5880, table: 0x1000_d630, work: 0x1013_6cf0, work_size: 0x4_0000 },
+        ),
+        606 => plain(
+            Overdrive::DiamondShort,
+            Layout { oef2: 0x1003_0dc0, table: 0x1000_b368, work: 0x1011_9230, work_size: 0x4_0000 },
+        ),
         431 => plain(
             Overdrive::Kozuka,
             Layout { oef2: 0x1000_b270, table: 0x1000_a170, work: 0x1008_cb10, work_size: 0x4_0000 },
@@ -2113,6 +2140,7 @@ pub struct OverdriveState {
     pub zanmato: Option<Box<super::zanmato::Zanmato>>,
     /// 0473's.
     pub graviton: Option<super::giga_graviton::Graviton>,
+    pub diamond: Option<Box<super::diamond_dust::DiamondDust>>,
     /// 0673's own state.
     pub pull: Option<Box<super::sins_pull::Pull>>,
     /// Blitz Ace's driver values.
@@ -2633,6 +2661,7 @@ impl OverdriveState {
             photon_wings: None,
             shell: None,
             graviton: None,
+            diamond: None,
             kozuka: None,
             wakizashi: None,
             zanmato: None,
@@ -2840,6 +2869,8 @@ impl Effect {
             Overdrive::Vanish => Some(Effect::vanish_set_up as _),
             Overdrive::ShellEnd => Some(Effect::shell_set_up as _),
             Overdrive::GigaGraviton => Some(Effect::graviton_set_up as _),
+            Overdrive::HeavenlyStrike => Some(Effect::heavenly_strike_set_up as _),
+            Overdrive::DiamondDust | Overdrive::DiamondShort => Some(Effect::diamond_set_up as _),
             Overdrive::Kozuka => Some(Effect::kozuka_set_up as _),
             Overdrive::Wakizashi => Some(Effect::wakizashi_set_up as _),
             Overdrive::Zanmato | Overdrive::ZanmatoShort => Some(Effect::zanmato_set_up as _),
@@ -3174,6 +3205,9 @@ impl Effect {
             | Overdrive::Vanish
             | Overdrive::ShellEnd
             | Overdrive::GigaGraviton
+            | Overdrive::HeavenlyStrike
+            | Overdrive::DiamondDust
+            | Overdrive::DiamondShort
             | Overdrive::Kozuka
             | Overdrive::Wakizashi
             | Overdrive::Zanmato
@@ -4356,6 +4390,7 @@ impl Effect {
             Handler::Pull(s) => self.sins_pull_step(t, od, h, s),
             Handler::ShellEnd(s) => self.shell_step(t, od, h, s),
             Handler::Graviton(s) => self.graviton_step(t, od, h, s),
+            Handler::Diamond(s) => self.diamond_step(t, od, h, s),
             Handler::Kozuka(s) => self.kozuka_step(t, od, h, s),
             Handler::Wakizashi(s) => self.wakizashi_step(t, od, h, s),
             Handler::Zanmato(s) => self.zanmato_step(t, od, h, s),

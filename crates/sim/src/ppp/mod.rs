@@ -22,8 +22,9 @@ pub mod breath;
 pub mod bribe;
 pub mod camera_rig;
 pub mod charge;
+pub mod diamond_dust;
 mod double_reaper;
-pub mod drain;
+mod drain;
 pub mod driver;
 pub mod eater_death;
 pub mod echuilles;
@@ -50,7 +51,8 @@ pub mod foe_waves;
 pub mod geneaux;
 mod giga_graviton;
 mod heave;
-pub mod hellfire;
+pub mod heavenly_strike;
+mod hellfire;
 pub mod ifrit_summon;
 mod ixion_summon;
 mod jecht_beam;
@@ -773,6 +775,28 @@ pub struct EnvironmentDraw {
     pub turn: crate::chr::elements::Mat,
 }
 
+/// A model drawn in three layers with what runs over it (0xd8c = a5bf50, the remaster's DrawModelScroll): its own texture,
+/// one that scrolls and one that shows its surroundings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollModelDraw {
+    /// Whose it is, and its first layer's reference index (the others 1000 and 2000 on).
+    pub object: u32,
+    pub ref_index: u32,
+    /// The OEF2 model, and the one of the same triangles whose texture points scroll.
+    pub model: u32,
+    pub scrolled: u32,
+    /// The view · its world; how its normals are turned for the last layer.
+    pub matrix: crate::chr::elements::Mat,
+    pub turn: crate::chr::elements::Mat,
+    /// The scrolling layer's texture and the surroundings'.
+    pub textures: [vfx::Texture; 2],
+    pub scroll: [f32; 2],
+    /// The first layer's strength (of 0x80), the others' (of 0x200), the scrolling one's red (of 0x100).
+    pub alpha: f32,
+    pub strength: [f32; 2],
+    pub red: f32,
+}
+
 /// A body drawn lit by an effect's point lights (ET opcode 0x89 → 642750 → graphicPS2LightingSetupEffect 6e5c90:
 /// VFX draw event 3, drawn by hasDrawWithPS2Lighting 6e5a40): its meshes in the PS2Lighting pass with these eight
 /// values on its materials, the body hidden from the scene's own draw (63c390 0), and its MaterialColour alpha
@@ -959,6 +983,7 @@ pub enum RenderCall {
     /// The frame copied at this point of the effects' draws, for their textures of it (0xec4).
     CopyFrame,
     Environment(Box<EnvironmentDraw>),
+    ScrollModel(Box<ScrollModelDraw>),
     Ripple(Box<RippleDraw>),
     /// The bodies of this draw situation drawn at this point of the effects' draws (6564a0: VFX draw event 0).
     Situation(u8),

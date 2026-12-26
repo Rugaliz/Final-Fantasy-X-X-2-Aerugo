@@ -451,6 +451,11 @@ pub enum Job {
     Zanmato(super::zanmato::ZanmatoJob),
     /// 0473's.
     Graviton(super::giga_graviton::GravitonJob),
+    /// Diamond Dust's ([`super::diamond_dust`]): its timelines, its parts, the trail of her hand, the shards.
+    DiamondScene,
+    DiamondParts,
+    DiamondTrail,
+    DiamondShards,
     /// 0353's.
     Shell(super::shell_end::ShellJob),
     VanishMotes,
@@ -593,6 +598,8 @@ pub enum Callback {
     ChargeAhead,
     /// 0243's 10001d50: the targets' parts turned half round from the attacker.
     ChargeThrough,
+    /// Heavenly Strike's block on its way down (10001d10).
+    BlockFalls,
     /// 0249's: the part at the body's element, and the shells started, then grown (its driver runs both).
     BurstBody,
     BurstShells,
@@ -1174,6 +1181,13 @@ impl Effect {
                 api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
             }
         }
+        if let Some(file) = super::diamond_dust::diamond_file(self.magic) {
+            api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file.sounds, 0, 1000), 1);
+            for (n, &entry) in file.streams.iter().enumerate() {
+                let record = super::relocate::oef2_get(&self.space, file.sounds, 6, entry);
+                api.sound_stream(super::sdk::EffectSound::of(&self.space, record), n as i32);
+            }
+        }
         if let Some(file) = super::yojimbo_summon::yojimbo_file(self.magic) {
             api.sounds_cue(&super::sdk::EffectSound::sequences(&self.space, file.sounds, 0, 1000), 1);
             for (n, &entry) in file.streams.iter().enumerate() {
@@ -1460,6 +1474,10 @@ impl Effect {
                 Job::Turning => e.turning_step(t, h),
                 Job::Shell(j) => e.shell_job(t, h, task, j),
                 Job::Graviton(j) => e.graviton_job(t, h, task, j),
+                Job::DiamondScene => e.diamond_scene(t, h),
+                Job::DiamondParts => e.diamond_parts(t, h),
+                Job::DiamondTrail => e.diamond_trail(t, h),
+                Job::DiamondShards => e.diamond_shards_fly(t, h),
                 Job::Kozuka(j) => e.kozuka_job(t, h, j),
                 Job::Wakizashi(j) => e.wakizashi_job(t, h, j),
                 Job::Zanmato(j) => e.zanmato_job(t, h, j),
@@ -1764,6 +1782,10 @@ impl Effect {
             | Callback::WeaponMatrix => {
                 log::error!("GAP: effect {}: an overdrive part callback ran outside its driver", self.magic);
             }
+            Callback::BlockFalls => match super::heavenly_strike::falls(f.parts[i].frames) {
+                Some(way) => f.parts[i].offset[1] += way,
+                None => f.parts[i].each_frame = None,
+            },
             Callback::ChargeAhead => {
                 if f.parts[i].frames == 0 {
                     let handle = f.targets.attacker_handle;

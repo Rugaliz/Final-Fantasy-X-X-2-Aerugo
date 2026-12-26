@@ -576,6 +576,12 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (slot, speed);
         outside_battle("effect_speed");
     }
+    /// 0x860 (7956a0): the record's motion speed (+0x400).
+    fn motion_speed(&self, slot: u8) -> u16 {
+        let _ = slot;
+        outside_battle("motion_speed");
+        0x100
+    }
     /// 0x88c / 0x890 (7fc130, 7fc190): the body's ET part masks kept aside and cleared, or put back.
     fn keep_part_masks(&mut self, handle: u32, keep: bool) {
         let _ = (handle, keep);

@@ -1639,7 +1639,7 @@ fn stream_point(p: &[[f32; 4]; 4], along: f32) -> [f32; 4] {
 }
 
 /// 10009410: the middle of the targets' places.
-fn targets_middle(t: &Toolkit, h: &Host) -> Option<[f32; 4]> {
+pub(super) fn targets_middle(t: &Toolkit, h: &Host) -> Option<[f32; 4]> {
     let api = h.api.as_deref()?;
     let n = t.frame.targets.slots.len();
     let mut sum = [0.0f32; 3];

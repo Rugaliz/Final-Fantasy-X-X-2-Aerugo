@@ -785,6 +785,9 @@ impl Effect {
         if matches!(shape, Shape::Rcef(_)) {
             Effect::rcef_regions(&mut space);
         }
+        if let Some((base, size)) = super::diamond_dust::diamond_file(magic).and_then(|f| f.points) {
+            space.regions.push(super::Region { base, bytes: vec![0; size as usize] });
+        }
         if matches!(shape, Shape::Ego(_)) {
             // The engine's target lists, which an Ego file's EgoTgts keeps the address of.
             space.regions.push(super::Region { base: super::ego::TARGET_LISTS, bytes: vec![0; 0x20 * 0x20] });
@@ -914,6 +917,9 @@ impl Effect {
         match super::ifrit_summon::summon_file(magic) {
             Some(file) => relocate::oef2_set(&mut space, file.sounds),
             None if let Some(file) = super::shiva_summon::shiva_file(magic) => {
+                relocate::oef2_set(&mut space, file.sounds);
+            }
+            None if let Some(file) = super::diamond_dust::diamond_file(magic) => {
                 relocate::oef2_set(&mut space, file.sounds);
             }
             None if let Some(file) = super::magus_summon::magus_file(magic) => {

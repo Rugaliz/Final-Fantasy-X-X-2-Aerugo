@@ -2325,6 +2325,84 @@ pub fn environment(
     layers
 }
 
+/// The three layers of a scrolled model (a5c130 makes their entries, 7269a0 fills them): its own texture blended, the
+/// scrolling one and the surroundings added. A layer is not made while its texture is not loaded.
+pub fn scroll_model(
+    m: &Space,
+    d: &super::ScrollModelDraw,
+    s: &Scene,
+    lookup: &super::textures::Lookup,
+) -> Vec<Mesh> {
+    use aerugo_formats::vfx_shader::{ALPHA_ADDITIVE, ENABLE_TEXTURE};
+    /// A part in 4096, and in 256.
+    const UNIT: f32 = 0.000_244_140_62;
+    const BYTE: f32 = 0.003_906_25;
+    let vertices = d.model.wrapping_add(m.u32(d.model + 8));
+    let normals = d.model.wrapping_add(m.u32(d.model + 0xc));
+    let packet = d.model.wrapping_add(m.u32(d.model + 4));
+    let scrolled = d.scrolled.wrapping_add(m.u32(d.scrolled + 4));
+    let shorts = |at: u32| [0, 2, 4].map(|o| f32::from(m.u16(at + o) as i16));
+    let mut world = mul(&s.inverse_view, &d.matrix);
+    (world[3], world[7], world[11], world[15]) = (0.0, 0.0, 0.0, 1.0);
+    let count = m.u16(packet + 2) as i16;
+    if m.u8(packet + 1) != 3 || count <= 0 || count != m.u16(d.model + 0x10) as i16 {
+        log::error!("GAP: a scrolled model's packet of kind {}, {count} triangles", m.u8(packet + 1));
+        return Vec::new();
+    }
+    let mut layers = Vec::new();
+    for layer in 0..3u32 {
+        let texture = match layer {
+            0 => Texture::from_words(m.u32(packet + 8), m.u32(packet + 0xc)),
+            n => d.textures[n as usize - 1],
+        };
+        let Some(file) = lookup.file_of(texture, s.map_part) else { continue };
+        let mut seg = Segment {
+            texture: Some(texture),
+            file: Some(file),
+            wraps: m.u8(d.model) & 4 != 0,
+            ..Segment::default()
+        };
+        for corner in 0..count as u32 * 3 {
+            let (at, j) = (0x10 + corner / 3 * 0x28, corner % 3);
+            let record = packet + at;
+            let [x, y, z] = shorts(vertices + 6 * u32::from(m.u16(record + 0xc + 2 * j)));
+            let point = |from: u32| [0, 2].map(|o| f32::from(m.u16(from + at + 0x14 + 4 * j + o)) * UNIT);
+            let (uv, colour) = match layer {
+                0 => {
+                    let c = [0, 1, 2, 3].map(|o| f32::from(m.u8(record + 4 * j + o)));
+                    (point(packet), [c[0], c[1], c[2], c[3] * d.alpha * 0.007_812_5])
+                }
+                1 => {
+                    let [u, v] = point(scrolled);
+                    ([u + d.scroll[0], v + d.scroll[1]], [d.red, 64.0, 128.0, d.strength[0]])
+                }
+                _ => {
+                    let n = shorts(normals + 6 * u32::from(m.u16(record + 0x20 + 2 * j))).map(|v| v * UNIT);
+                    let n = apply4(&d.turn, [n[0], n[1], n[2], 1.0]);
+                    ([(n[0] + 1.0) * 0.5, (n[1] + 1.0) * 0.5], [128.0, 128.0, 128.0, d.strength[1]])
+                }
+            };
+            // (Low and flat, as the remaster's fake environment is.)
+            seg.positions.push([x, y * 0.5625 - 350.0, z]);
+            seg.uvs.push(uv);
+            seg.colours.push([colour[0] * BYTE, colour[1] * BYTE, colour[2] * BYTE, colour[3] * BYTE * 0.5]);
+            seg.indices.push(corner as u16);
+        }
+        seg.normals = vec![[0.0; 3]; seg.positions.len()];
+        layers.push(Mesh {
+            ref_index: d.ref_index + 1000 * layer,
+            object: d.object,
+            properties: ENABLE_TEXTURE | if layer == 0 { 0 } else { ALPHA_ADDITIVE },
+            world,
+            depth: Depth::At(0.0),
+            flash: None,
+            segments: vec![seg],
+            ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
+        });
+    }
+    layers
+}
+
 /// A broken body's pieces: places in the world, the body's texture in greys.
 pub fn pieces(d: &crate::et::pieces::PiecesDraw) -> Mesh {
     let n = d.positions.len();

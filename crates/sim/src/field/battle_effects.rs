@@ -635,6 +635,10 @@ impl EffectApi for BattleEngine<'_> {
         }
         crate::battle::bodies::motion_speed(self.b, s);
     }
+    fn motion_speed(&self, slot: u8) -> u16 {
+        let s = usize::from(slot);
+        if s < r::FULL_SLOTS { self.b.records.get(s).u16_at(r::MOTION_SPEED) } else { 0 }
+    }
     fn shade_rgb(&mut self, handle: u32, rgb: [f32; 3], frames: i32) {
         if let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
             crate::battle::bodies::shade_rgb(&mut body.chr, rgb, frames);
