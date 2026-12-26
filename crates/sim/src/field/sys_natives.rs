@@ -3656,8 +3656,8 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 7035: a byte the battle code leaves (none set in the field: 0).
-    n.register(0x7035, Native::result(|g, _| Value::Int(i32::from(g.workers.sys.voice_standby))));
+    // 7035: how the last battle ended.
+    n.register(0x7035, Native::result(|g, _| Value::Int(i32::from(g.workers.sys.battle_result))));
     // c02c(v) / c053(a, b, c, d): take their arguments and do nothing.
     n.register(
         0xC02C,

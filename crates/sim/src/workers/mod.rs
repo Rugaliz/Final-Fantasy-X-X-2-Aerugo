@@ -405,8 +405,8 @@ pub struct System {
     pub development_mode: u8,
     /// The event effect mask (00db clears it, 017b clears a bit).
     pub effect_mask: u32,
-    /// The battle voice's standby state (MsVoiceStanby keeps it; 7035 reads it).
-    pub voice_standby: u8,
+    /// How the last battle ended (DAT 112c9f1: 1 lost, 2 won, 3 fled, 4 ended by an event), as 7035 tells the field's scripts.
+    pub battle_result: u8,
     /// The event effect flag (00db raises it, the effect's end lowers it).
     pub effect_up: i32,
     /// After a battle, character 3's body keeps its model parts as they are (01bf; otherwise part 1 is hidden
@@ -452,7 +452,7 @@ impl Default for System {
             development_environment: 0,
             development_mode: 0,
             effect_mask: 0,
-            voice_standby: 0,
+            battle_result: 0,
             effect_up: 0,
             keep_parts_after_battle: 0,
             slot_lock: 0,

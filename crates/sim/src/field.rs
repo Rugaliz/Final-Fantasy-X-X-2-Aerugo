@@ -5721,6 +5721,9 @@ impl Event {
             }
         }
         self.state.battle_earned = self.state.battle_state.as_deref().map(crate::battle::end::earned);
+        // (The field's scripts ask for it, 7035. A battle the host ends early has not come to a result of its own.)
+        let own = self.state.battle_state.as_deref().map_or(0, |b| b.globals.end_result);
+        self.state.workers.sys.battle_result = if own == 0 && started { 2 } else { own };
         if let Some(b) = self.state.battle_state.as_deref() {
             (self.state.magic.stop_count, self.state.magic.coin) = (b.magic_stop_count, b.magic_coin);
         }

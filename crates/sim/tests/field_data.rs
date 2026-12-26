@@ -212,3 +212,53 @@ fn the_attract_demo_leaves_the_autosave_and_a_save_names_its_music() {
     dock.saves_music();
     assert_eq!(word(&dock), 0x3016);
 }
+
+/// The Ochu of Kilika's woods (klyt0000): its script asks how the battle ended (7035). Beaten, it is gone and stays gone;
+/// fled from, it is still there.
+#[test]
+fn a_beaten_ochu_leaves_the_woods() {
+    let Some(inst) = install_from_env() else {
+        eprintln!("skipped: set {GAME_DIR_ENV} to a game installation to run this test");
+        return;
+    };
+    // The story in the save, the woods' own flags and the one for the Ochu; its worker, and the one that starts the battle.
+    const STORY: usize = 0xbec;
+    const FLAGS: usize = 0x3ac;
+    const BEATEN: u8 = 4;
+    const OCHU: usize = 14;
+    const MEETING: usize = 33;
+    let mut vfs = Vfs::new();
+    vfs.mount_install(&inst).unwrap();
+    let path = "ffx_ps2/ffx/master/jppc/event/obj/kl/klyt0000/klyt0000.ebp";
+    for (result, beaten) in [(2u8, true), (3, false)] {
+        let mut ev = Event::load(&vfs, Game::Ffx, path, Language::English).unwrap();
+        let mut save = ev.save();
+        save.image[STORY..STORY + 2].copy_from_slice(&360u16.to_le_bytes());
+        ev.restore(&save);
+        for _ in 0..120 {
+            ev.step(Input::default());
+        }
+        assert!(ev.state.chrs[OCHU].is_some(), "the Ochu stands there");
+        assert!(ev.request(MEETING, 1, 4));
+        let mut fought = false;
+        for step in 0..3000 {
+            ev.step(Input { confirm: step % 12 == 11, ..Input::default() });
+            if matches!(ev.state.battle, Some((_, true))) {
+                ev.set_up_battle(&vfs).unwrap();
+                ev.state.battle_state.as_deref_mut().unwrap().globals.end_result = result;
+                ev.finish_battle();
+                fought = true;
+            }
+        }
+        assert!(fought, "the battle started");
+        assert_eq!(ev.state.workers.sys.battle_result, result);
+        let save = ev.save();
+        assert_eq!(save.image[FLAGS] & BEATEN != 0, beaten, "ended with {result}");
+        let mut again = Event::load(&vfs, Game::Ffx, path, Language::English).unwrap();
+        again.restore(&save);
+        for _ in 0..120 {
+            again.step(Input::default());
+        }
+        assert_eq!(again.state.chrs[OCHU].is_none(), beaten, "back in the woods after {result}");
+    }
+}
