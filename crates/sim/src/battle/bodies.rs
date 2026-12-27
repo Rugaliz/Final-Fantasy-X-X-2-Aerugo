@@ -51,6 +51,8 @@ pub struct Body {
     /// The values an effect gave its materials' parameters, and the effect it put on them (see [`crate::ppp::Surface`]).
     pub bone_params: Vec<(String, [f32; 4])>,
     pub surface: Option<crate::ppp::Surface>,
+    /// The texture animation stands still (flag 0x100 of +0x198 off: 830d10).
+    pub texture_animation_off: bool,
     /// The parts' alphas Ch_ModelSetAlpha set (the part table's +0x14), by part; none: as the model left it.
     pub part_alpha: Vec<Option<f32>>,
     /// The elements an effect drives in the next batch, with their matrices in the model (0x24).
@@ -510,6 +512,7 @@ pub fn register_weapon(
             org: None,
             bone_params: Vec::new(),
             surface: None,
+            texture_animation_off: false,
             part_alpha: Vec::new(),
             driven: Vec::new(),
             part_hidden: Vec::new(),
@@ -818,6 +821,7 @@ pub fn allocate_effect_body(b: &mut Battle, model: u16, data: ModelData) -> usiz
         org: None,
         bone_params: Vec::new(),
         surface: None,
+        texture_animation_off: false,
         part_alpha: Vec::new(),
         driven: Vec::new(),
         part_hidden: Vec::new(),
@@ -872,6 +876,7 @@ pub fn register(b: &mut Battle, slot: usize, model: u16, data: ModelData) {
             org: None,
             bone_params: Vec::new(),
             surface: None,
+            texture_animation_off: false,
             part_alpha: Vec::new(),
             driven: Vec::new(),
             part_hidden: Vec::new(),
@@ -1906,6 +1911,7 @@ mod texture_animation_tests {
             org: None,
             bone_params: Vec::new(),
             surface: None,
+            texture_animation_off: false,
             part_alpha: Vec::new(),
             driven: Vec::new(),
             part_hidden: Vec::new(),

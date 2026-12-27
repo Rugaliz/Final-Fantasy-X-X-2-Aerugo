@@ -1418,9 +1418,9 @@ impl FieldRenderer {
                 // 651400), no material up to it has BUILT_IN_ZPREPASS, and the event is not 0x180.
                 let mut z_pre = false;
                 // (An effect's swapped materials: the model's with that effect.)
-                let swapped = a.surface.map(|s| {
+                let swapped = a.surface.and_then(|s| s.effect).map(|effect| {
                     let mut list = source.materials.clone();
-                    list.iter_mut().for_each(|m| s.effect.clone_into(&mut m.effect));
+                    list.iter_mut().for_each(|m| effect.clone_into(&mut m.effect));
                     list
                 });
                 let materials = swapped.as_deref().unwrap_or(&source.materials);
@@ -1506,7 +1506,7 @@ impl FieldRenderer {
                         face::shown_layers(a.face_layers, &material.tex_anim_id, uv)
                     });
                     let mut overrides =
-                        Overrides { effect: a.surface.map(|s| s.effect), ..Overrides::default() };
+                        Overrides { effect: a.surface.and_then(|s| s.effect), ..Overrides::default() };
                     shadow_textures(&mut overrides);
                     for (name, file) in a.surface.iter().flat_map(|s| &s.textures) {
                         let texture = runtime_texture(&mut self.swaps, vfs, renderer, file);

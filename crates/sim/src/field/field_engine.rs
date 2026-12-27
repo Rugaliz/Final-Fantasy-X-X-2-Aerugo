@@ -593,7 +593,7 @@ impl EffectApi for FieldEngine<'_> {
             return;
         };
         // (6dfad0: characters swapped already keep what they have.)
-        if a.surface.is_none() {
+        if a.surface.as_ref().is_none_or(|s| s.effect.is_none()) {
             a.surface = crate::ppp::Surface::new(mode);
         }
     }

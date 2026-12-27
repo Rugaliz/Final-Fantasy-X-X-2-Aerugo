@@ -936,6 +936,18 @@ pub trait EffectApi: std::fmt::Debug {
         let _ = (handle, magic, name, page);
         outside_battle("set_surface_texture");
     }
+    /// graphicCharacterReplaceSummonTexture (63d400): the running magic's texture of this page (format 0x13) over all of
+    /// the body's own (63c0c0: TextureSampler of each material; not found: as it was), its texture animation's layers
+    /// off (63dad0).
+    fn replace_texture(&mut self, handle: u32, magic: u32, page: u32) {
+        let _ = (handle, magic, page);
+        outside_battle("replace_texture");
+    }
+    /// Ch_TextureAnimSetEnable (830d10): the body's texture animation (its face player) runs, or stands still.
+    fn texture_animation(&mut self, handle: u32, on: bool) {
+        let _ = (handle, on);
+        outside_battle("texture_animation");
+    }
     /// 0xd60 (63d870): every character's own materials back, the parameters set gone with the swapped ones.
     fn clear_bone_params(&mut self) {
         outside_battle("clear_bone_params");

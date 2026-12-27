@@ -1835,13 +1835,25 @@ pub fn run(
                 pc + 2
             }
             0x4000 => {
-                log::error!(
-                    "GAP: ET opcode 29 4: a body's texture from the file (83cd50, summon textures) is not ported"
-                );
+                // (The PS2 texture itself, kind 9 of the file, is copied over the body's: the remaster's own picture
+                // of it, for the eight aeons Yu Yevon takes.)
+                if let (0x276..=0x27d, Some(api)) = (machine.magic, api.as_deref_mut()) {
+                    let h = machine.chr(m.u8(obj + object::TARGET), &Some(&mut *api));
+                    // The two younger sisters' own pages in the last file.
+                    let page = match (machine.magic, api.chr_model(h)) {
+                        (0x27d, 0x10b3) => 2,
+                        (0x27d, 0x10b4) => 3,
+                        _ => 1,
+                    };
+                    api.replace_texture(h, machine.magic, page);
+                }
                 pc + 6
             }
             0x5000 => {
-                log::trace!("ET: a body's texture animation off (Ch_TextureAnimSetEnable): the renderer's");
+                let h = machine.chr(m.u8(obj + object::TARGET), api);
+                if let Some(api) = api.as_deref_mut() {
+                    api.texture_animation(h, false);
+                }
                 pc + 2
             }
             _ => pc,

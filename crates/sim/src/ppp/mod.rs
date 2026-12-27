@@ -667,8 +667,8 @@ pub struct ShapeDraw {
 /// modes 0 to 2): each material a new one of the cluster's effect with the parameters the two share, and nothing else.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Surface {
-    /// The effect's id, as a model's material names its own.
-    pub effect: &'static str,
+    /// The effect's id, as a model's material names its own (none: the model's own materials, with the textures below).
+    pub effect: Option<&'static str>,
     /// The textures set on it by name (0xe28 = 63d8e0 → 6df950), as files.
     pub textures: Vec<(&'static str, std::sync::Arc<str>)>,
 }
@@ -682,7 +682,7 @@ impl Surface {
             2 => "PS3Data/Shaders/MagicFile297.fx",
             _ => return None,
         };
-        Some(Surface { effect, textures: Vec::new() })
+        Some(Surface { effect: Some(effect), textures: Vec::new() })
     }
 }
 

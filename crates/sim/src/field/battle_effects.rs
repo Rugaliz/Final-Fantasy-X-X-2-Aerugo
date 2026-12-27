@@ -577,7 +577,7 @@ impl EffectApi for BattleEngine<'_> {
     fn set_surface(&mut self, handle: u32, mode: u32) {
         let Some(b) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
         // (6dfad0: characters swapped already keep what they have.)
-        if b.surface.is_none() {
+        if b.surface.as_ref().is_none_or(|s| s.effect.is_none()) {
             b.surface = crate::ppp::Surface::new(mode);
         }
     }
@@ -591,10 +591,27 @@ impl EffectApi for BattleEngine<'_> {
             None => surface.textures.push((name, file)),
         }
     }
+    fn replace_texture(&mut self, handle: u32, magic: u32, page: u32) {
+        let asked = crate::ppp::vfx::Texture { page, format: 0x13, width: 0, height: 0 };
+        let file = super::effects::texture_lookup(self.st, Some(magic), true).file_of(asked, None);
+        let Some(b) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
+        let Some(file) = file else {
+            log::error!("GAP: effect {magic}: its texture {page} for a body is not loaded");
+            return;
+        };
+        let textures = vec![("TextureSampler", file)];
+        b.surface = Some(crate::ppp::Surface { effect: None, textures });
+        b.face_layers.clear();
+    }
+    fn texture_animation(&mut self, handle: u32, on: bool) {
+        if let Some(b) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) {
+            b.texture_animation_off = !on;
+        }
+    }
     fn clear_bone_params(&mut self) {
         for s in 0..r::FULL_SLOTS {
             if let Some(b) = self.b.bodies.get_mut(s) {
-                b.surface = None;
+                b.surface = b.surface.take().filter(|s| s.effect.is_none());
                 b.bone_params.clear();
             }
         }
