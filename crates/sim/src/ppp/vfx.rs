@@ -68,6 +68,8 @@ pub struct Segment {
     pub wraps: bool,
     /// Two corners a line, not three a triangle.
     pub lines: bool,
+    /// A corner a point.
+    pub points: bool,
     /// Quads whose depth the renderer corrects (shape pieces drawn with a work matrix).
     pub z_quads: Vec<ZQuad>,
 }
@@ -2255,6 +2257,55 @@ pub fn strips(d: &super::StripsDraw) -> Mesh {
         flash: None,
         segments: vec![seg],
         distortion: Some(Distortion { mode: None, last: false }),
+        ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
+    }
+}
+
+/// An effect's points, lines or triangles: in the camera's space by their matrix, among the sorted effects (their key is
+/// never set).
+pub fn specks(d: &super::SpecksDraw, s: &Scene, lookup: &super::textures::Lookup) -> Mesh {
+    use super::SpecksKind;
+    let segment = |places: &[[f32; 3]], colours: &[[f32; 4]]| Segment {
+        positions: places.to_vec(),
+        normals: vec![[0.0; 3]; places.len()],
+        colours: colours.to_vec(),
+        uvs: vec![[0.0; 2]; places.len()],
+        indices: (0..places.len() as u16).collect(),
+        ..Segment::default()
+    };
+    let mut properties = blend_properties(d.blend) & !aerugo_formats::vfx_shader::ENABLE_TEXTURE;
+    let segments = match &d.kind {
+        SpecksKind::Points => vec![Segment { points: true, ..segment(&d.places, &d.colours) }],
+        SpecksKind::Lines(runs) => runs
+            .iter()
+            .map(|(places, colours, indices)| Segment {
+                lines: true,
+                indices: indices.clone(),
+                ..segment(places, colours)
+            })
+            .collect(),
+        SpecksKind::Pieces { uvs, texture } => {
+            properties |=
+                aerugo_formats::vfx_shader::ENABLE_TEXTURE | aerugo_formats::vfx_shader::ZWRITE_ENABLE;
+            let texture =
+                texture.map(|(page, [width, height])| Texture { page, format: 0x13, width, height });
+            let file = texture.and_then(|t| lookup.file_of(t, None));
+            if file.is_none() {
+                log::error!("GAP: effect {}: no texture for a body's pieces ({texture:?})", s.magic);
+            }
+            vec![Segment { uvs: uvs.clone(), texture, file, wraps: true, ..segment(&d.places, &d.colours) }]
+        }
+    };
+    let mut world = mul(&s.inverse_view, &d.matrix);
+    (world[3], world[7], world[11], world[15]) = (0.0, 0.0, 0.0, 1.0);
+    Mesh {
+        ref_index: d.ref_index,
+        object: d.object,
+        properties,
+        world,
+        depth: Depth::At(-1.0),
+        flash: None,
+        segments: segments.into_iter().filter(|s| !s.indices.is_empty()).collect(),
         ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
     }
 }

@@ -354,8 +354,8 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
                 if std::env::var_os("AERUGO_NO_ET").is_some() {
                     return None;
                 }
-                let large = super::et_layouts::ET_LARGE_WORK.contains(&magic);
-                let work_size = if large { 2 * ET_WORK_SIZE } else { ET_WORK_SIZE };
+                let own = super::et_layouts::ET_WORK_SIZES.iter().find(|w| w.0 == magic);
+                let work_size = own.map_or(ET_WORK_SIZE, |w| w.1);
                 return Some((
                     Shape::EtOverlay { overlay, faces_back },
                     Layout { oef2, table, work: ET_WORK, work_size },

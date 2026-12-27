@@ -26,21 +26,6 @@ pub struct BattleEngine<'a> {
 }
 
 impl BattleEngine<'_> {
-    /// opus_background_rgba_set: the background colour, the one before kept once.
-    fn background_kept(&mut self, c: [f32; 4]) {
-        if self.st.kept_background.is_none() {
-            self.st.kept_background = Some(EffectApi::back_colour(self));
-        }
-        EffectApi::set_back_colour(self, c.map(|v| v as i32));
-    }
-
-    /// The kept background colour back.
-    fn background_back(&mut self) {
-        if let Some(c) = self.st.kept_background.take() {
-            EffectApi::set_back_colour(self, c);
-        }
-    }
-
     /// The camera island where it is now.
     fn cam(&mut self) -> &mut crate::event_camera::CamMem {
         if self.battle_holds_cam { &mut self.b.cam } else { &mut self.st.cam }
@@ -265,45 +250,9 @@ impl EffectApi for BattleEngine<'_> {
         self.st.globals.hd_scene.set_limit(v);
     }
     fn scene_render(&mut self, op: crate::ppp::sdk::SceneRender) {
-        use crate::ppp::sdk::SceneRender as S;
-        match op {
-            S::ColourScale(c) => {
-                self.st.map_display |= 4;
-                self.st.globals.colour_mul = c;
-            }
-            S::MapColourFree => {
-                self.st.map_display &= !4;
-                self.st.globals.colour_mul = [1.0; 4];
-                self.background_back();
-            }
-            S::Bright => {
-                self.st.map_display = self.st.map_display & !4 | 1;
-                self.st.globals.colour_mul = [1.0; 4];
-                self.background_back();
-                self.set_light_colour([1.0; 3]);
-            }
-            S::Dark => {
-                self.st.map_display = self.st.map_display & !1 | 4;
-                self.st.globals.colour_mul = [0.0; 4];
-                self.background_kept([0.0; 4]);
-                self.set_light_colour([0.0; 3]);
-            }
-            S::Scissor => self.st.map_display |= 0x100,
-            S::Sky => self.st.map_display &= !0x100,
-            S::Background(c) => self.background_kept(c),
-            S::DrawMask(on) => {
-                if on {
-                    self.st.hidden_map_groups &= !4;
-                } else {
-                    self.st.hidden_map_groups |= 4;
-                }
-            }
-            S::Clut(scale, shift) => {
-                self.st.map_yiq.on = true;
-                self.st.map_yiq.effect = (scale, shift);
-            }
-            S::ClutOff => self.st.map_yiq.on = false,
-            S::ClutKeep(scale, shift) => self.st.map_yiq.own = (scale, shift),
+        if let Some(colour) = super::field_engine::scene_render(self.st, op) {
+            let kept = self.st.kept_background.take();
+            self.st.kept_background = super::field_engine::background(self, kept, colour);
         }
     }
     fn fog_colour(&self) -> [i32; 4] {
@@ -1345,6 +1294,12 @@ impl EffectApi for BattleEngine<'_> {
         let m = crate::chr::elements::element_matrix(&f.world, &f.elems, e, body_listed(body, e))
             .unwrap_or(f.world);
         Some([m[12], m[13], m[14]])
+    }
+    fn whole_mesh(&self, handle: u32) -> Option<crate::chr::solid::Standing> {
+        let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
+        let solid = self.st.model_solids.get(&body.model)?.as_ref()?;
+        let path = crate::field::model_path(self.st.game?, body.model)?;
+        solid.standing(&body.frame.as_ref()?.elems, &[], &path)
     }
     fn standing_mesh(&self, handle: u32) -> Option<crate::chr::solid::Standing> {
         let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;

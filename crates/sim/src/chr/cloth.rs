@@ -879,7 +879,12 @@ pub fn step(
                     constrain(run, &mut work[..n]);
                 }
                 if env.scene == 0x107 && (0x532..0x53d).contains(&env.story) && id == 2 && k == 2 && g == 2 {
-                    log::error!("GAP: cloth: model 2's collider tweak in scene 0x107 is not ported");
+                    // (Auron in kami0100: this group's first two colliders lower.)
+                    for (&c, down) in group.colliders.iter().zip([2700.0, 1600.0]) {
+                        if let Some(w) = usize::try_from(c).ok().and_then(|c| state.colliders.get_mut(c)) {
+                            w.0[1] = (f64::from(w.0[1]) + down) as f32;
+                        }
+                    }
                 }
                 let tail = usize::try_from(group.tail).unwrap_or(0).min(vertices);
                 let factor = collider_factor(id, motion, env.scene, k, g);

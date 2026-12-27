@@ -960,6 +960,12 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("standing_mesh");
         None
     }
+    /// The same with the parts not shown (803220).
+    fn whole_mesh(&self, handle: u32) -> Option<crate::chr::solid::Standing> {
+        outside_battle("whole_mesh");
+        let _ = handle;
+        None
+    }
     fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
         outside_battle("element_base");
         Default::default()

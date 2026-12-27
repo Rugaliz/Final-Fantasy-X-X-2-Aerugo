@@ -105,6 +105,7 @@ impl ShapeEntries {
                 RenderCall::ShapeDistort(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Threads(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Trail(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
+                RenderCall::Specks(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Veil(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
                 RenderCall::Sheen(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
                 RenderCall::Wave(d) => ShapeKey::Program { object: d.object, ref_index: 0x15 },
@@ -306,6 +307,10 @@ impl ShapeEntries {
             }
             RenderCall::Sheen(d) => {
                 vfx.extend(crate::ppp::vfx::sheen(d, textures));
+                return;
+            }
+            RenderCall::Specks(d) => {
+                vfx.push(crate::ppp::vfx::specks(d, scene, textures));
                 return;
             }
             RenderCall::Veil(d) => {

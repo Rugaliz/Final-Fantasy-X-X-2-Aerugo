@@ -165,5 +165,13 @@ pub const ET_SECOND_HEADERS: &[(u32, u32)] = &[
     (706, 0x1003_6220),
 ];
 
-/// The files that ask for twice the work memory (0x1f4000).
-pub const ET_LARGE_WORK: &[u32] = &[283, 422];
+/// The files whose work memory (0xc8c) is not the usual 0xfa000, and how much it is.
+pub const ET_WORK_SIZES: &[(u32, u32)] = &[
+    (124, 0x60_0000),
+    (125, 0x60_0000),
+    (283, 0x1f_4000),
+    (422, 0x1f_4000),
+    (437, 0x1f_4000),
+    (438, 0x1f_4000),
+    (582, 0x3e_8000),
+];

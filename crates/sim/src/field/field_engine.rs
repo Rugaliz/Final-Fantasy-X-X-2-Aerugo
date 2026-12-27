@@ -61,7 +61,80 @@ impl FieldEngine<'_> {
     }
 }
 
+/// What a scene setting asks of the background colour (opus_background_rgba_set): this one, the one before kept once;
+/// none: the kept one back. Gives what is kept then.
+pub(super) fn background(
+    engine: &mut impl EffectApi,
+    kept: Option<[i32; 4]>,
+    colour: Option<[f32; 4]>,
+) -> Option<[i32; 4]> {
+    if let Some(c) = colour {
+        let before = kept.unwrap_or_else(|| engine.back_colour());
+        engine.set_back_colour(c.map(|v| v as i32));
+        return Some(before);
+    }
+    if let Some(c) = kept {
+        engine.set_back_colour(c);
+    }
+    None
+}
+
+/// The scene's render settings the ET sets, in a battle or not; what is left to do is [`background`]'s.
+pub(super) fn scene_render(
+    st: &mut FieldState,
+    op: crate::ppp::sdk::SceneRender,
+) -> Option<Option<[f32; 4]>> {
+    let mut colour = None;
+    use crate::ppp::sdk::SceneRender as S;
+    match op {
+        S::ColourScale(c) => {
+            st.map_display |= 4;
+            st.globals.colour_mul = c;
+        }
+        S::MapColourFree => {
+            st.map_display &= !4;
+            st.globals.colour_mul = [1.0; 4];
+            colour = Some(None);
+        }
+        S::Bright => {
+            st.map_display = st.map_display & !4 | 1;
+            st.globals.colour_mul = [1.0; 4];
+            colour = Some(None);
+            st.map_colour = Some([1.0; 3]);
+        }
+        S::Dark => {
+            st.map_display = st.map_display & !1 | 4;
+            st.globals.colour_mul = [0.0; 4];
+            colour = Some(Some([0.0; 4]));
+            st.map_colour = Some([0.0; 3]);
+        }
+        S::Scissor => st.map_display |= 0x100,
+        S::Sky => st.map_display &= !0x100,
+        S::Background(c) => colour = Some(Some(c)),
+        S::DrawMask(on) => {
+            if on {
+                st.hidden_map_groups &= !4;
+            } else {
+                st.hidden_map_groups |= 4;
+            }
+        }
+        S::Clut(scale, shift) => {
+            st.map_yiq.on = true;
+            st.map_yiq.effect = (scale, shift);
+        }
+        S::ClutOff => st.map_yiq.on = false,
+        S::ClutKeep(scale, shift) => st.map_yiq.own = (scale, shift),
+    }
+    colour
+}
+
 impl EffectApi for FieldEngine<'_> {
+    fn scene_render(&mut self, op: crate::ppp::sdk::SceneRender) {
+        if let Some(colour) = scene_render(self.st, op) {
+            let kept = self.st.kept_background.take();
+            self.st.kept_background = background(self, kept, colour);
+        }
+    }
     fn in_battle(&self) -> bool {
         false
     }

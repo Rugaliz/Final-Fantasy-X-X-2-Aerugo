@@ -6,6 +6,7 @@
 //! instances in the work buffers the drivers hand it, and the host's context frames (0x400 bytes each, the
 //! engine's scratch stack) in a region of their own, so the handlers read the same offsets the original does.
 
+mod breaking;
 pub mod broken_screen;
 mod chain;
 pub mod draw;

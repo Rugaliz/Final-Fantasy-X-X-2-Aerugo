@@ -754,6 +754,36 @@ pub struct BodyCopyDraw {
     pub cut: Option<[f32; 4]>,
 }
 
+/// What an effect draws of many small things in one entry (magic 0x246's: opus_0582_break_draw, opus_0582_dot_draw,
+/// InitVFXRenderDataLine).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpecksDraw {
+    /// Its render entry's object, and its instance.
+    pub object: u32,
+    pub ref_index: u32,
+    pub kind: SpecksKind,
+    pub blend: u8,
+    pub matrix: crate::chr::elements::Mat,
+    pub places: Vec<[f32; 3]>,
+    pub colours: Vec<[f32; 4]>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpecksKind {
+    Points,
+    /// Two runs of lines, each with its own corners, colours and pairs of corners.
+    Lines([LineRun; 2]),
+    /// Triangles, three corners each, with their places on the texture (a page and its size; none: no texture), which write
+    /// their depth.
+    Pieces {
+        uvs: Vec<[f32; 2]>,
+        texture: Option<(u32, [u32; 2])>,
+    },
+}
+
+/// Corners, their colours, and the corners of each line.
+pub type LineRun = (Vec<[f32; 3]>, Vec<[f32; 4]>, Vec<u16>);
+
 /// A texture over the whole picture at the frame's end (pppDrawFilter 756740, 756d20).
 #[derive(Debug, Clone, PartialEq)]
 pub struct VeilDraw {
@@ -1080,6 +1110,8 @@ pub enum RenderCall {
     Pieces(Box<crate::et::pieces::PiecesDraw>),
     /// A model's loose triangles (0348's).
     Triangles(Box<metamorphosis_first::TrianglesDraw>),
+    /// Points, lines or triangles of an effect's own.
+    Specks(Box<SpecksDraw>),
     /// A texture over the whole picture.
     Veil(Box<VeilDraw>),
     /// The sheen on a blade.
