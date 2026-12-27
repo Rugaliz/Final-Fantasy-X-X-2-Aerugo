@@ -1,12 +1,14 @@
 //! Moves on the Ego toolkit ([`super::ego`]) of one job each. 0379 Banish: the target aeon spins in a light that closes on it
 //! and is gone. 0173 Breath: threads of light from the attacker's mouth, one to each target. 0424 Sunburst: a sun over the
-//! field, the characters it does not burn out of sight while it stands.
+//! field, the characters it does not burn out of sight while it stands. 0317 Cross Cleave: a blade of light goes round Seymour and
+//! cuts whom it passes. 0478 Jecht Bomber: a blast under the target, which bounces if it flies.
 //!
-//! Decompiles: work/decomp/magic0379, magic0173, magic0424.
+//! Decompiles: work/decomp/magic0379, magic0173, magic0424, magic0317, magic0478.
 
 use super::ego::{Class, Ctx, mat};
 use super::ego_threads::{aim_init, angled_cast_init, cast_arrived, pool_init};
-use super::ego_walk::{colours_to, done, middle_of_targets};
+use super::ego_walk::{colours_to, done, middle_of_targets, motion, scale_of};
+use super::rcef::vu0_normalize;
 
 /// A task's state and its frames since.
 const STATE: u32 = 0x18;
@@ -17,6 +19,7 @@ const TARGET: u32 = 0x1c;
 const TARGET_SIZE: u32 = 0x98;
 const TARGET_COUNT: u32 = 0x4dc;
 const SLOT: u32 = 0x50;
+const HANDLE: u32 = 0x54;
 
 /// Where a file's task is, and its job.
 pub fn task_of(magic: u32) -> Option<(u32, u32)> {
@@ -24,6 +27,8 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
         379 => Some((m0379::TASK, m0379::JOB)),
         173 => Some((m0173::TASK, m0173::JOB)),
         424 => Some((m0424::TASK, m0424::JOB)),
+        317 => Some((m0317::TASK, m0317::JOB)),
+        478 => Some((m0478::TASK, m0478::JOB)),
         _ => None,
     }
 }
@@ -34,6 +39,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
         (379, m0379::JOB) => banish(c, task, d),
         (173, m0173::JOB) => breath(c, task, d),
         (424, m0424::JOB) => sunburst(c, task, d),
+        (317, m0317::JOB) => cross_cleave(c, task, d),
+        (478, m0478::JOB) => jecht_bomber(c, task, d),
+        (478, m0478::BOUNCES_JOB) => bounces(c, task, d),
         _ => return false,
     }
     true
@@ -392,6 +400,374 @@ fn sunburst(c: &mut Ctx, task: u32, d: u32) {
     }
 }
 
+mod m0317 {
+    pub const TASK: u32 = 0x1031_abc0;
+    pub const JOB: u32 = 0x1000_6bc0;
+    /// The targets the blade has still to pass.
+    pub const UNCUT: u32 = 0x30;
+    pub const TGTS: u32 = 0x1031_ad00;
+    pub const SEYMOUR: u32 = 0x1031_b200;
+    pub const COLOURS: u32 = 0x1031_b2a0;
+    /// His ground: place, angles, matrix; where he stands, his sounds.
+    pub const PLACE: u32 = 0x1031_a7ec;
+    pub const ANGLES: u32 = 0x1031_aa0c;
+    pub const MATRIX: u32 = 0x1031_b76c;
+    pub const AT: u32 = 0x1031_a7c0;
+    pub const SOUNDS: [u32; 2] = [0x1031_b500, 0x1031_b538];
+    /// The two blades: places, scales, angles, matrices, parts, sounds.
+    pub const BLADE_PLACES: u32 = 0x1031_a818;
+    pub const BLADE_SCALES: u32 = 0x1031_a870;
+    pub const BLADE_ANGLES: u32 = 0x1031_aa38;
+    pub const BLADE_MATS: u32 = 0x1031_b8b8;
+    pub const BLADE_PARTS: u32 = 0x1009_a170;
+    pub const BLADE_SOUNDS: u32 = 0x1031_b570;
+    /// Where the blade is on its way round: angles, matrix.
+    pub const ROUND: u32 = 0x1031_a9e0;
+    pub const ROUND_MAT: u32 = 0x1031_b620;
+    /// A target's cut: place, scale, angles, matrix, part.
+    pub const CUT_PLACES: u32 = 0x1031_a8c8;
+    pub const CUT_SCALES: u32 = 0x1031_a94c;
+    pub const CUT_ANGLES: u32 = 0x1031_aa90;
+    pub const CUT_MATS: u32 = 0x1031_bb50;
+    pub const CUT_PARTS: u32 = 0x1009_a370;
+    /// The bytes from one to the next.
+    pub const VEC: u32 = 0x2c;
+    pub const MAT: u32 = 0x14c;
+    pub const PART: u32 = 0x100;
+    pub const SE: u32 = 0x38;
+}
+
+/// 0317's job (10006bc0).
+fn cross_cleave(c: &mut Ctx, task: u32, d: u32) {
+    use m0317::*;
+    let f = c.eg.layout.file;
+    let [root, parts] = f.roots;
+    loop {
+        let state = c.u32(d + STATE);
+        let count = c.u32(d + COUNT) as i32;
+        match state {
+            0 => {
+                let (id, attacker) = (c.u32(f.id), c.u32(f.attacker));
+                c.tgts_init(TGTS, root, id, 0, 1);
+                c.chr_init(SEYMOUR, root, attacker, 0);
+                c.colour_init(COLOURS, parts);
+                let at = c.on_ground(c.u32(SEYMOUR + HANDLE));
+                c.vec_init(PLACE, Class::Vec, root, [at[0], at[1] - 0.2, at[2], 1.0]);
+                c.node_init(ANGLES, Class::IVec, root);
+                c.facing_angles(SEYMOUR, ANGLES + 0x1c);
+                c.std_mat_init(MATRIX, root, f.parts_mat, PLACE, ANGLES, f.parts_scale);
+                c.set_vec(COLOURS + 0x2c, [0.5, 0.5, 0.5, 1.0]);
+                c.set_vec(COLOURS + 0x5c, [0.5, 0.5, 0.5, 1.0]);
+                c.colour_ramp(COLOURS, 0.03);
+                c.set_u32(d + STATE, 10);
+            }
+            10 => {
+                motion(c, SEYMOUR, 0xb2);
+                let handle = c.u32(SEYMOUR + HANDLE);
+                let at = c.h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(handle));
+                c.vec_init(AT, Class::Vec, root, [at[0], at[1], at[2], 1.0]);
+                sounds(c, SOUNDS[0], f.parts_mat, AT, 0);
+                return goes_on(c, d, COUNT, 11);
+            }
+            11 if 0xbd < count => {
+                sounds(c, SOUNDS[1], f.parts_mat, f.parts_place, 1);
+                c.set_u32(d + STATE, 12);
+            }
+            12 if 199 < count => {
+                for k in 0..2 {
+                    let (place, scale) = (BLADE_PLACES + k * VEC, BLADE_SCALES + k * VEC);
+                    let (angles, matrix) = (BLADE_ANGLES + k * VEC, BLADE_MATS + k * MAT);
+                    c.vec_init(place, Class::Vec, root, [50.0 - k as f32 * 100.0, -5.0, -50.0, 1.0]);
+                    c.vec_init(scale, Class::Vec, root, [1.0, 1.0, -1.0, f32::from_bits(0x3e19_999a)]);
+                    c.ivec_init(angles, root, [0, 0x4000, 0]);
+                    c.std_mat_init(matrix, root, MATRIX, place, angles, scale);
+                    c.set_u8(matrix + mat::ORDER, 1);
+                    c.part_in(BLADE_PARTS + k * PART, matrix, 1);
+                    sounds(c, BLADE_SOUNDS + k * SE, matrix, f.parts_place, 2);
+                }
+                c.set_u32(BLADE_ANGLES + 0x20, 0x6000);
+                c.set_u32(BLADE_ANGLES + VEC + 0x20, 0x2000);
+                for k in 0..c.u32(TGTS + TARGET_COUNT) {
+                    c.set_u32(d + UNCUT + 4 * k, 1);
+                }
+                c.ivec_init(ROUND, root, [0; 3]);
+                c.std_mat_init(ROUND_MAT, root, MATRIX, f.parts_place, ROUND, f.parts_scale);
+                c.set_u8(ROUND_MAT + mat::ORDER, 1);
+                return goes_on(c, d, COUNT, 13);
+            }
+            13 if 9 < count => return goes_on(c, d, COUNT, 14),
+            14 => {
+                let uncut = (0..c.u32(TGTS + TARGET_COUNT)).fold(false, |any, k| cut_passed(c, d, k) || any);
+                if !uncut || 0x1d < count {
+                    for at in [COLOURS + 0x2c, COLOURS + 0x5c] {
+                        (0..3).for_each(|k| c.set_f32(at + 4 * k, 1.0));
+                    }
+                    c.colour_ramp_end(COLOURS, 0.02, 1.0);
+                    c.set_u32(d + STATE, 15);
+                }
+                let round = c.u32(ROUND + 0x20).wrapping_sub(0x1000);
+                c.set_u32(ROUND + 0x20, round);
+            }
+            15 if done(c, SEYMOUR) => {
+                c.set_u32(d + STATE, OVER);
+                continue;
+            }
+            OVER => {
+                c.unlink(SEYMOUR);
+                c.chr_end(SEYMOUR);
+                c.item_remove(task);
+            }
+            _ => {}
+        }
+        return counts(c, d + COUNT);
+    }
+}
+
+/// Target `k` cut if the blade is over it now; whether it is still to be.
+fn cut_passed(c: &mut Ctx, d: u32, k: u32) -> bool {
+    use m0317::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    let target = TGTS + TARGET + k * TARGET_SIZE;
+    if c.u32(d + UNCUT + 4 * k) == 0 {
+        return false;
+    }
+    let (at, from) = (c.on_ground(c.u32(target + HANDLE)), c.vec(PLACE + 0x1c));
+    let way = vu0_normalize(std::array::from_fn(|n| at[n] - from[n]));
+    let blade = vu0_normalize(c.vec(ROUND_MAT + mat::WORLD));
+    if -0.9 < way[0] * blade[0] + way[1] * blade[1] + way[2] * blade[2] {
+        return true;
+    }
+    let (place, scale) = (CUT_PLACES + k * VEC, CUT_SCALES + k * VEC);
+    let (angles, matrix) = (CUT_ANGLES + k * VEC, CUT_MATS + k * MAT);
+    c.node_init(angles, Class::IVec, root);
+    c.toward_angles(target, angles + 0x1c, PLACE + 0x1c);
+    let turned = c.u32(angles + 0x20).wrapping_sub(0x2000);
+    c.set_u32(angles + 0x20, turned);
+    let slot = c.u32(target + SLOT);
+    let at = if c.u16(target + 0x90) & 1 == 0 { c.centre_place(slot as u8, 0.5) } else { [0.0; 4] };
+    c.vec_init(place, Class::Vec, root, [at[0], at[1], at[2], 1.0]);
+    c.vec_init(scale, Class::Vec, root, [1.0, 1.0, 1.0, 0.1]);
+    c.std_mat_init(matrix, root, f.parts_mat, place, angles, scale);
+    c.set_u8(matrix + mat::ORDER, 1);
+    c.part_in(CUT_PARTS + k * PART, matrix, 0);
+    let attacker = c.u32(f.attacker) as u8;
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.set_damage_all(attacker, slot as i32, 0);
+    }
+    c.set_u32(d + UNCUT + 4 * k, 0);
+    false
+}
+
+mod m0478 {
+    pub const TASK: u32 = 0x1006_1f70;
+    pub const JOB: u32 = 0x1000_6c40;
+    pub const COUNT: u32 = 0x1c;
+    pub const LEFT: u32 = 0x20;
+    pub const TGTS: u32 = 0x24;
+    pub const ATTACKER: u32 = 0x514;
+    /// The blast: place, scale, angles, matrix, part, sound.
+    pub const PLACE: u32 = 0x5ac;
+    pub const SCALE: u32 = 0x5d8;
+    pub const ANGLES: u32 = 0x604;
+    pub const MATRIX: u32 = 0x77c;
+    pub const PART: u32 = 0x8d0;
+    pub const SOUND: u32 = 0x9d0;
+    pub const COLOURS: u32 = 0x102e_2e80;
+    /// The target's own task.
+    pub const BOUNCES: u32 = 0xa08;
+    pub const BOUNCES_JOB: u32 = 0x1000_6700;
+}
+
+/// 0478's job (10006c40).
+fn jecht_bomber(c: &mut Ctx, task: u32, d: u32) {
+    use m0478::*;
+    let f = c.eg.layout.file;
+    let [root, parts] = f.roots;
+    loop {
+        match c.u32(d + STATE) {
+            0 => {
+                let attacker = c.u32(f.attacker);
+                c.chr_init(d + ATTACKER, root, attacker, 0);
+                c.tgts_init(d + TGTS, root, attacker, 0, 0);
+                let target = d + TGTS + TARGET;
+                let (slot, handle) = (c.u32(target + SLOT) as u8, c.u32(target + HANDLE));
+                let api = c.h.api.as_deref();
+                let at = api.map_or([0.0; 4], |a| a.chr_point(handle, 0x11));
+                let ground = api.map_or(0.0, |a| a.chr_ground(handle));
+                let wide = api.map_or(0.0, |a| a.reach(slot));
+                c.vec_init(d + PLACE, Class::Vec, root, [at[0], ground - 0.5, at[2], 1.0]);
+                c.node_init(d + ANGLES, Class::IVec, root);
+                c.facing_angles(target, d + ANGLES + 0x1c);
+                c.vec_init(d + SCALE, Class::Vec, root, [1.0, 1.0, 1.0, (wide * 0.1 * 0.7).min(1.0)]);
+                c.std_mat_init(d + MATRIX, root, f.parts_mat, d + PLACE, d + ANGLES, d + SCALE);
+                c.part_in(d + PART, d + MATRIX, 0);
+                c.colour_init(COLOURS, parts);
+                colours_to(c, COLOURS, 0.5);
+                c.colour_ramp(COLOURS, 0.03);
+                sounds(c, d + SOUND, d + MATRIX, f.parts_place, 0);
+                bounces_begin(c, d + BOUNCES, target);
+                c.set_u32(d + STATE, 0x14);
+                continue;
+            }
+            0x14 => {
+                c.set_u32(d + LEFT, 0x2d);
+                c.set_u32(d + STATE, 0x15);
+                continue;
+            }
+            0x15 if c.u32(d + LEFT) as i32 <= 0 => {
+                colours_to(c, COLOURS, 1.0);
+                c.colour_ramp_end(COLOURS, 0.03, 1.0);
+                c.set_u32(d + STATE, OVER);
+                continue;
+            }
+            OVER => {
+                c.unlink(d + TGTS);
+                c.unlink(d + ATTACKER);
+                c.chr_end(d + ATTACKER);
+                c.item_remove(task);
+            }
+            _ => {}
+        }
+        counts(c, d + COUNT);
+        let left = c.u32(d + LEFT).wrapping_sub(1);
+        return c.set_u32(d + LEFT, left);
+    }
+}
+
+/// The target's task in 0478: what it does with its hits, the frames left, a swing's frames and swings, how high it is over the
+/// ground, how much of that height it is at, its place's height, a jump's speed, its character.
+mod bounce {
+    pub const HITS: u32 = 0x1c;
+    pub const LEFT: u32 = 0x20;
+    pub const SWING: u32 = 0x24;
+    pub const SWINGS: u32 = 0x28;
+    pub const HEIGHT: u32 = 0x2c;
+    pub const AT: u32 = 0x30;
+    pub const PLACE_Y: u32 = 0x34;
+    pub const SCALE_Y: u32 = 0x38;
+    pub const SPEED: u32 = 0x3c;
+    pub const TARGET: u32 = 0x40;
+    /// Its nodes: scale, place, angles, matrix.
+    pub const SCALE: u32 = 0x44;
+    pub const PLACE: u32 = 0x70;
+    pub const ANGLES: u32 = 0x9c;
+    pub const MATRIX: u32 = 0xc8;
+    pub const GONE: u32 = 20000;
+}
+
+/// 100069a0: the target held by a matrix of its own place.
+fn bounces_begin(c: &mut Ctx, b: u32, target: u32) {
+    use bounce::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    c.task_add(b, m0478::BOUNCES_JOB, b);
+    let (slot, handle) = (c.u32(target + SLOT) as u8, c.u32(target + HANDLE));
+    let at = c.h.api.as_deref().map_or([0.0; 3], |a| a.chr_position(handle));
+    c.vec_init(b + PLACE, Class::Vec, root, [at[0], at[1], at[2], 1.0]);
+    c.set_f32(b + PLACE_Y, at[1]);
+    c.node_init(b + ANGLES, Class::IVec, root);
+    c.facing_angles(target, b + ANGLES + 0x1c);
+    scale_of(c, target, b + SCALE);
+    let tall = c.f32(b + SCALE + 0x20);
+    c.set_f32(b + SCALE_Y, tall);
+    c.std_mat_init(b + MATRIX, root, f.parts_mat, b + PLACE, b + ANGLES, b + SCALE);
+    c.chr_hold_by(target, b + MATRIX);
+    let height = c.h.api.as_deref().map_or(0.0, |a| a.home_height(slot));
+    c.set_f32(b + HEIGHT, height);
+    c.set_u32(b + bounce::TARGET, target);
+    c.set_u32(b + HITS, 0);
+    c.set_u32(b + STATE, 0);
+}
+
+/// The target's job in 0478 (10006700): it shakes, sinks, shakes less and rises again, as far as it is over the ground.
+fn bounces(c: &mut Ctx, task: u32, b: u32) {
+    use bounce::*;
+    loop {
+        let state = c.u32(b + STATE);
+        match state {
+            0 | 10 => {
+                if state == 0 {
+                    c.set_f32(b + AT, 1.0);
+                    c.set_u32(b + LEFT, 6);
+                }
+                c.set_u32(b + SWING, 0);
+                c.set_u32(b + SWINGS, 0);
+                c.set_u32(b + STATE, state + 1);
+                continue;
+            }
+            1 | 11 => {
+                let swings = c.u32(b + SWINGS);
+                let by = if state == 1 { 0.05 } else { 0.03 };
+                let at = (1 - 2 * (swings & 1) as i32) as f32 * by + c.f32(b + AT);
+                c.set_f32(b + AT, at);
+                // (A swing is one frame long.)
+                c.set_u32(b + SWING, 0);
+                c.set_u32(b + SWINGS, swings.wrapping_add(1));
+                if c.u32(b + LEFT) as i32 <= 0 {
+                    c.set_u32(b + STATE, if state == 1 { 0x14 } else { 0x1e });
+                    continue;
+                }
+            }
+            0x14 | 0x15 => {
+                if state == 0x14 {
+                    c.set_f32(b + SPEED, f32::from_bits(0x3e19_999a));
+                    c.set_u32(b + LEFT, 0x19);
+                    c.set_u32(b + STATE, 0x15);
+                }
+                let speed = c.f32(b + SPEED) - 0.02;
+                c.set_f32(b + SPEED, speed);
+                if speed <= 0.0 {
+                    c.set_u32(b + STATE, 10);
+                    continue;
+                }
+                let at = c.f32(b + AT) - speed;
+                c.set_f32(b + AT, at);
+            }
+            0x1e | 0x1f => {
+                if state == 0x1e {
+                    c.set_u32(b + HITS, 10);
+                    c.set_u32(b + STATE, 0x1f);
+                }
+                let at = c.f32(b + AT) + 0.05;
+                c.set_f32(b + AT, at);
+                if 1.0 <= at {
+                    c.set_f32(b + AT, 1.0);
+                    c.set_u32(b + STATE, OVER);
+                    continue;
+                }
+            }
+            OVER => {
+                c.item_remove(task);
+                c.set_u32(b + STATE, GONE);
+            }
+            _ => {}
+        }
+        break;
+    }
+    let target = c.u32(b + bounce::TARGET);
+    let slot = c.u32(target + SLOT);
+    let hits = c.u32(b + HITS);
+    let over = c.h.api.as_deref().is_some_and(|a| a.motion_check(slot as u8) != 0);
+    if matches!(hits, 0 | 10) || hits == 1 && over {
+        match hits {
+            0 => effect_motion(c, target, 0x18),
+            1 => effect_motion(c, target, 0x19),
+            _ => {
+                let attacker = c.u32(c.eg.layout.file.attacker) as u8;
+                if let Some(api) = c.h.api.as_deref_mut() {
+                    api.set_damage_all(attacker, slot as i32, 0);
+                }
+            }
+        }
+        c.set_u32(b + HITS, hits + 1);
+    }
+    let y = c.f32(b + PLACE_Y) - (1.0 - c.f32(b + AT)) * c.f32(b + HEIGHT);
+    c.set_f32(b + PLACE + 0x20, y);
+    let left = c.u32(b + LEFT).wrapping_sub(1);
+    c.set_u32(b + LEFT, left);
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::driver::Effect;
@@ -399,7 +775,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [379, 173, 424] {
+        for magic in [379, 173, 424, 317, 478] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
