@@ -189,6 +189,9 @@ impl Machine {
                 }
                 7 => self.draw_radial_blur(&mut d, obj),
                 9 => self.draw_sprites(&mut d, obj),
+                // 812b50: an octagon of the frame moved about the object's place, whose size (+0x58, +0x5c of what it hands
+                // KeDttSpr_MkGifPk_Pre) and render entry (+0x60) nothing sets: no picture of it is right or wrong.
+                0xc => {}
                 super::chain::TRAIL => self.draw_trail_chain(&mut d, obj),
                 super::chain::DROOL => self.draw_drool(&mut d, obj),
                 0x81 if self.own_draw(&d, 1) => self.draw_optic_laser(&mut d, obj),

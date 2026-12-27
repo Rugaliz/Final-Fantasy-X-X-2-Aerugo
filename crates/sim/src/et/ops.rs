@@ -5262,9 +5262,18 @@ pub fn kind_step_as(machine: &Machine, m: &mut Space, ctx: u32, obj: u32, kind: 
             }
         }
         10 => {
-            log::error!(
-                "GAP: ET object kind 10 (opf_spl_gw: the spline path, op_spline_draw_path3) is not ported"
-            );
+            // opf_spl_gw (815670): along the path of the object u16 +0xa0 names, as far as this one's float at the
+            // s8 +0xa2 says (/ 256); then 0, as the next pc.
+            let owner = no_get(machine, m, head, obj, m.u16(obj + 0xa0));
+            let rec = m.u32(owner + 0xbc);
+            let (n, points, coeffs) = (i32::from(m.u16(rec) as i16), m.u32(rec + 8), m.u32(rec + 0xc));
+            let along = m.f32(rel(obj, i32::from(m.u8(obj + 0xa2) as i8)));
+            let at = spline_point(m, (f64::from(along) * 0.003_906_25) as f32, points, coeffs, n);
+            for (i, v) in at.into_iter().enumerate() {
+                m.set_f32(ctx + 4 * i as u32, v);
+            }
+            let k = if m.u8(rec + 7) == 0 { 1.0 } else { 16.0 };
+            xyz_scale(m, obj + 0x90, ctx, k);
             return None;
         }
         1 | 2 => log::error!("ET: object kind {kind} has no step (the original calls a null entry)"),

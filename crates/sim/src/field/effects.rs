@@ -749,24 +749,22 @@ pub(super) fn freed_for_battle(g: &mut FieldState) {
 
 /// The field's bodies in the ET machine: Ch_Allocate puts every body into the status table and starts its model's own
 /// ET data (op_et_monster_init 7fc780), Ch_Dispose takes it out with its effects (7fc450). Bodies made or let go since
-/// the last frame, in their workers' order. While a battle runs its own bodies have the table.
+/// the last frame, in their workers' order. (A battle's bodies have the table while it runs: `et_bodies_out`.)
 fn et_bodies(g: &mut FieldState) {
-    let battle = g.battle_state.is_some();
     let bound: Vec<(u32, u32)> = (0..g.actors.len())
-        .filter(|&w| !battle && g.chrs.get(w).is_some_and(Option::is_some))
+        .filter(|&w| g.battle_state.is_none() && g.chrs.get(w).is_some_and(Option::is_some))
         .filter_map(|w| Some((w as u32 + 1, u32::from(g.actors[w].model?))))
         .collect();
     if bound == g.effects.et_bodies {
         return;
     }
     let old = std::mem::take(&mut g.effects.et_bodies);
-    let gone = old.iter().filter(|b| !bound.contains(b)).map(|b| b.0);
-    for chr in gone.collect::<Vec<_>>() {
-        if let Some(mask) = g.et.body_dispose(chr) {
-            use crate::ppp::sdk::EffectApi;
-            super::field_engine::FieldEngine { st: g, rcef: Vec::new() }.sounds_free(mask);
-        }
-    }
+    // (The first ones after a battle: whatever it left of its own is gone with it.)
+    let gone: Vec<u32> = match old.is_empty() {
+        true => g.et.status_bodies(),
+        false => old.iter().filter(|b| !bound.contains(b)).map(|b| b.0).collect(),
+    };
+    et_dispose(g, &gone);
     for &(chr, model) in bound.iter().filter(|b| !old.contains(b)) {
         let data = g.model_effects.get(&(model as u16)).cloned().flatten();
         let file = data.map_or(0, |d| g.et.chr_file(model as u16, &d));
@@ -777,6 +775,21 @@ fn et_bodies(g: &mut FieldState) {
         }
     }
     g.effects.et_bodies = bound;
+}
+
+/// The event's bodies let go for a battle (AtelEventRemoveForBattle): those it keeps are made again as its own.
+pub(super) fn et_bodies_out(g: &mut FieldState) {
+    let gone: Vec<u32> = std::mem::take(&mut g.effects.et_bodies).iter().map(|b| b.0).collect();
+    et_dispose(g, &gone);
+}
+
+fn et_dispose(g: &mut FieldState, bodies: &[u32]) {
+    use crate::ppp::sdk::EffectApi;
+    for &chr in bodies {
+        if let Some(mask) = g.et.body_dispose(chr) {
+            super::field_engine::FieldEngine { st: g, rcef: Vec::new() }.sounds_free(mask);
+        }
+    }
 }
 
 /// MsEffectCameraEnd (787760) with no battle: the effect cameras freed.

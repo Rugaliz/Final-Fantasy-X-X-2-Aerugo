@@ -163,6 +163,11 @@ impl Machine {
         }
     }
 
+    /// The bodies the status table knows.
+    pub fn status_bodies(&self) -> Vec<u32> {
+        (0..ENTRIES).map(|i| self.status.chr(i)).filter(|&c| c != 0).collect()
+    }
+
     /// A body let go: its bind effects, its two looks and its origin off, its own ET data out of instance 0 (with
     /// its objects and binds) while fewer than three bodies of its model are known, its status entry cleared.
     /// The mask of its data's sounds, when that went.

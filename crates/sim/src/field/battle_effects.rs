@@ -1731,6 +1731,7 @@ fn with_engine(e: &mut BattleEngine, program: &mut Effect, f: impl FnOnce(&mut E
 /// The ET calls the battle made (its bodies' status entries, the body table, the bind effects), in order.
 fn et_calls(e: &mut BattleEngine) {
     use crate::et::status::{EtCall, EtFile};
+    super::effects::et_bodies_out(e.st);
     for call in std::mem::take(&mut e.b.et_calls) {
         if e.st.et.trace {
             eprintln!("ETCALL {:.160}", format!("{call:?}"));
