@@ -201,6 +201,8 @@ pub struct Player {
     loops: i16,
     wait: i16,
     decoded: i32,
+    /// The clock ran past the record's own frames (said once a record).
+    ran_past: bool,
     rate: i32,
     /// The channels the last frame moved (the motion step sets their dirty bytes: all of them while the blend runs, then
     /// the ones with frame values); the element pass writes only those into the elements.
@@ -284,6 +286,7 @@ impl Player {
             loops: 0,
             wait: 0,
             decoded: 0,
+            ran_past: false,
             rate: 0,
             dirty: vec![false; joints * 9],
             posed: false,
@@ -451,6 +454,7 @@ impl Player {
     fn setup(&mut self, group: &Arc<MotionGroup>, record: usize) {
         let Some(m) = group.motions.get(record) else { return };
         self.rate = i32::from(m.rate as i16);
+        self.ran_past = false;
         self.record = Some((group.clone(), record));
         let joints = (self.channels.len() / 9).min(m.joints as usize);
         self.touched = self.touched.max(joints);
@@ -480,6 +484,15 @@ impl Player {
     fn decode(&mut self, n: i32) {
         let Some((group, record)) = &self.record else { return };
         let Some(m) = group.motions.get(*record) else { return };
+        // (The original reads on through whatever follows each channel.)
+        if n > 0 && self.decoded + n > i32::from(m.frames.max(1)) && !self.ran_past {
+            self.ran_past = true;
+            log::error!(
+                "GAP: a motion of {:#x} runs past its {} frames: its last pose is held",
+                group.chr_id,
+                m.frames
+            );
+        }
         for &i in &self.streams {
             let Some(Channel::Frames(v)) = m.channels.get(i) else { continue };
             let c = &mut self.channels[i];
@@ -520,9 +533,12 @@ impl Player {
                 let Some((group, _)) = self.entry.clone() else { return -1 };
                 let record = seq_value(&data, at + 1);
                 let frames = group.record_frames.get(record.max(0) as usize).copied().unwrap_or(0) as usize;
-                let start = i32::from(i16_at(&data, frames + 2 * seq_value(&data, at + 5) as isize as usize));
+                let start = i32::from(i16_at(
+                    &data,
+                    frames.wrapping_add_signed(2 * isize::from(seq_value(&data, at + 5))),
+                ));
                 let to = seq_value(&data, at + 7);
-                let mut end = i32::from(i16_at(&data, frames + 2 * to as isize as usize));
+                let mut end = i32::from(i16_at(&data, frames.wrapping_add_signed(2 * isize::from(to))));
                 let loops = seq_value(&data, at + 3);
                 if to != 1 && loops != 1 {
                     end += 1;

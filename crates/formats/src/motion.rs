@@ -281,7 +281,8 @@ pub struct MotionGroup {
     pub entry_jumps: Vec<u32>,
     /// Each motion record's frame table (offset in `data`: i16 frame numbers the sequences pick by index).
     pub record_frames: Vec<u32>,
-    /// The motion file's bytes (sequences and tables are read from it by offset).
+    /// The motion file's bytes as they stand in memory once it is loaded, its pointers addresses ([`loaded`]):
+    /// sequences and tables are read from it by offset, a table also before its start.
     pub data: std::sync::Arc<[u8]>,
     pub motions: Vec<Motion>,
     /// For each entry, the motion record its sequence plays first (sequence code 1 and a 16-bit record index;
@@ -289,10 +290,42 @@ pub struct MotionGroup {
     pub entry_motion: Vec<Option<usize>>,
 }
 
+/// Where a motion file stands in memory: the end of the game's own image, the lowest address its memory pool (one
+/// block of 0x30000000 bytes, 6fb9b0) can start at. Sequences whose table index is −1 read the two bytes before the
+/// table, often a pointer's upper half: a frame past every such motion's end at this address and at any above it.
+const LOADED_AT: u32 = 0x0277_D000;
+
+/// A motion file's bytes as loading leaves them (836f70, 836fc0): the offsets of the groups, of each group's entries
+/// and records, and the last two words of each of those have become addresses.
+fn loaded(d: &[u8]) -> std::sync::Arc<[u8]> {
+    let mut out = d.to_vec();
+    let Ok(stored) = u32_at(d, 0) else { return out.into() };
+    let moved = LOADED_AT.wrapping_sub(stored);
+    let mut set = |at: usize, v: u32| {
+        if let Some(b) = out.get_mut(at..at + 4) {
+            b.copy_from_slice(&v.to_le_bytes());
+        }
+    };
+    let word = |at: usize| u32_at(d, at).unwrap_or(0);
+    let first = word(0xC) as usize;
+    set(0, LOADED_AT);
+    set(0xC, word(0xC).wrapping_add(moved));
+    for group in (0..(word(4) as usize).min(256)).map(|g| first + g * 0x14) {
+        for (count, list) in [(group + 8, group + 0xC), (group + 10, group + 0x10)] {
+            let n = i16_at(d, count).unwrap_or(0).max(0) as usize;
+            set(list, if n == 0 { 0 } else { word(list).wrapping_add(moved) });
+            for at in (0..n).flat_map(|i| [8, 0xC].map(|f| word(list) as usize + i * 16 + f)) {
+                set(at, word(at).wrapping_add(moved));
+            }
+        }
+    }
+    out.into()
+}
+
 impl MotionGroup {
     /// The first group of a motion file.
     pub fn parse(d: &[u8]) -> Result<MotionGroup> {
-        MotionGroup::parse_at(&std::sync::Arc::from(d), u32_at(d, 0xC)? as usize)
+        MotionGroup::parse_at(d, &loaded(d), u32_at(d, 0xC)? as usize)
     }
 
     /// Every group of a motion file: the count is at +4 and the descriptors follow one another (0x14 bytes each)
@@ -300,12 +333,11 @@ impl MotionGroup {
     pub fn parse_all(d: &[u8]) -> Result<Vec<MotionGroup>> {
         let first = u32_at(d, 0xC)? as usize;
         let count = (u32_at(d, 4)? as usize).clamp(1, 256);
-        let data: std::sync::Arc<[u8]> = std::sync::Arc::from(d);
-        (0..count).map(|g| MotionGroup::parse_at(&data, first + g * 0x14)).collect()
+        let data = loaded(d);
+        (0..count).map(|g| MotionGroup::parse_at(d, &data, first + g * 0x14)).collect()
     }
 
-    fn parse_at(data: &std::sync::Arc<[u8]>, desc: usize) -> Result<MotionGroup> {
-        let d: &[u8] = data;
+    fn parse_at(d: &[u8], data: &std::sync::Arc<[u8]>, desc: usize) -> Result<MotionGroup> {
         if desc + 0x14 > d.len() {
             return Err(MotionError::Truncated("group descriptor"));
         }
@@ -367,6 +399,25 @@ mod tests {
         let data = [0x03, 0x82, 0x7F, 0xC0 | (wide & 0x3F) as u8, (wide >> 6) as u8];
         let v = decode_stream(&data, 7);
         assert_eq!(v, vec![3, 6, 9, 12, 11, 1011, 2011]);
+    }
+
+    #[test]
+    fn a_loaded_files_pointers_are_addresses() {
+        // One group of one entry and no record; a table right after the entry reads its pointer's upper half at −1.
+        let mut d = vec![0u8; 0x38];
+        d[4] = 1;
+        d[0xC] = 0x10;
+        d[0x18] = 1;
+        d[0x1C] = 0x24;
+        d[0x20] = 0x34;
+        d[0x2C] = 0x34;
+        d[0x30] = 0x35;
+        let m = loaded(&d);
+        assert_eq!(u32_at(&m, 0x30).unwrap(), LOADED_AT + 0x35);
+        assert_eq!(i16_at(&m, 0x32).unwrap(), 0x277);
+        assert_eq!(u32_at(&m, 0x1C).unwrap(), LOADED_AT + 0x24);
+        assert_eq!(u32_at(&m, 0x20).unwrap(), 0);
+        assert_eq!(MotionGroup::parse(&d).unwrap().entries, vec![(0, 0x35)]);
     }
 
     #[test]
