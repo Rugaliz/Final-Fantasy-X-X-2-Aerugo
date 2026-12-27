@@ -3639,17 +3639,19 @@ fn help_draw(
 ) {
     use aerugo_sim::smonitor::Shown;
     use aerugo_sim::ui2d::Image;
-    let sheet = aerugo_sim::smonitor::sheet_path(language_type);
     for s in shown {
         match s {
-            Shown::Text { bytes, at } => font.help_text(canvas, bytes, *at),
-            Shown::Sprite { corners: [x0, y0, x1, y1], uv, rgba } => {
-                let Some(sheet) = sheet else {
+            Shown::Text { bytes, at, arena } => font.help_text(canvas, bytes, *at, *arena),
+            Shown::ArenaNumber { value, right, y, colour, scale } => {
+                font.number_shadowed(canvas, *value, *right, *y, *colour, *scale);
+            }
+            Shown::Sprite { corners: [x0, y0, x1, y1], uv, rgba, sheet } => {
+                let Some(sheet) = aerugo_sim::smonitor::sheet_path(*sheet, language_type) else {
                     log::error!("GAP: no help sprite sheet for language type {language_type}");
                     continue;
                 };
                 let colour = u32::from_le_bytes(*rgba);
-                canvas.image_box(Image::Asset(sheet.into()), *x0, *y0, x1 - x0, y1 - y0, *uv, colour, colour);
+                canvas.image_box(Image::Asset(sheet), *x0, *y0, x1 - x0, y1 - y0, *uv, colour, colour);
             }
             Shown::Picture { rect: [x, y, w, h], path } => {
                 let uv = [0.0, 0.0, 1.0 - 0.002, 1.0 - 0.002];

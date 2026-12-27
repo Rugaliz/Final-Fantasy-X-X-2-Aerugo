@@ -5848,9 +5848,11 @@ impl Event {
                 log::error!("GAP: the language type is unknown; the help screens read US English's files");
                 1
             });
+            use crate::smonitor::{Project, SMonitor};
             let opened = match (mode & 0xff, self.state.vfs.as_ref()) {
-                (3, Some(vfs)) => crate::smonitor::SMonitor::open(vfs, language),
-                (3, None) => Err("no game files".to_owned()),
+                (2, Some(vfs)) => SMonitor::open(vfs, Project::Arena, language),
+                (3, Some(vfs)) => SMonitor::open(vfs, Project::SphereMonitor, language),
+                (2 | 3, None) => Err("no game files".to_owned()),
                 (kind, _) => Err(format!("help kind {kind} (770430) is not ported")),
             };
             match opened {
@@ -5883,6 +5885,10 @@ impl Event {
         for ask in std::mem::take(&mut help.asks) {
             match ask {
                 crate::smonitor::Ask::Sound(n) => self.state.sound.play_simple_pub(n | i32::MIN, 0x3f, 0x7f),
+                // (7859a0 takes nothing when there is not enough.)
+                crate::smonitor::Ask::Pay(n) => {
+                    crate::items::add_gil(&mut self.vm.memory.global[0], -n);
+                }
                 crate::smonitor::Ask::Exit { mode, value } => {
                     self.state.menu_exit_value = mode;
                     self.state.globals.menu_value_fa = value;

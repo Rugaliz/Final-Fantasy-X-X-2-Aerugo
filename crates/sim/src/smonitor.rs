@@ -1,4 +1,5 @@
-//! The sphere monitor: the tutorial spheres' screens (menu kind 0x400000, module 0xb with kind 3: the "help"
+//! The help screens: the sphere monitor (the tutorial spheres' screens) and the monster arena's lists (who to
+//! fight, what was captured): menu kind 0x400000, module 0xb with kind 3 or 2 (the "help"
 //! engine of native group b, 770430 / 76f470 / 76f850). A project of pages of objects (texts, sprites, a cursor,
 //! pictures), a table of variables, links from the current object by button (each with a check), the texts'
 //! own little language (conditions, values, jumps, commands), and the exit that hands the event script a mode and
@@ -42,10 +43,38 @@ fn monster_name(monsters: &[KernelTable], n: i32) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-/// The project and the texts (TKMallocAndReadSPS2 with kind 3: "/help/s_monitor/GNM/s_monitor_page.sps2" and
-/// "/help/s_monitor/s_monitor.sps2" under the language's new_<lang>pc).
-const PAGE_FILE: &str = "help/s_monitor/gnm/s_monitor_page.sps2";
-const TEXT_FILE: &str = "help/s_monitor/s_monitor.sps2";
+/// Which project the screens show ([c416c0]: 0xb the sphere monitor's, 8 the arena's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Project {
+    /// The tutorial spheres' screens (kind 3, s_monitor).
+    SphereMonitor,
+    /// The monster arena's lists: the fights with their prices, the fiends captured (kind 2, mon_boku).
+    Arena,
+}
+
+impl Project {
+    /// The project's and the texts' files (TKMallocAndReadSPS2: "/help/s_monitor/GNM/s_monitor_page.sps2" and
+    /// "/help/s_monitor/s_monitor.sps2", or mon_boku's, under the language's new_<lang>pc).
+    fn files(self) -> (&'static str, &'static str) {
+        match self {
+            Project::SphereMonitor => {
+                ("help/s_monitor/gnm/s_monitor_page.sps2", "help/s_monitor/s_monitor.sps2")
+            }
+            Project::Arena => ("help/mon_boku/gnm/mon_boku_page.sps2", "help/mon_boku/mon_boku.sps2"),
+        }
+    }
+}
+
+/// The monsters' own help data (the help files' first: 0x1d8 bytes a monster; +0x194 the arena's price).
+const MONSTER_FILE: &str = "ffx_ps2/ffx/master/jppc/help_inter/mon_data/mon_data.bin";
+const MONSTER_SIZE: usize = 0x1d8;
+const MONSTER_PRICE: usize = 0x194;
+/// The fight whose price is not in the data (Nemesis, 0xf9), and its price.
+const LAST_FIGHT: (i32, i32) = (0xf9, 8000);
+/// The help events' bits in the save (AtelSetHelpEventFlag: +0x3dcc, native 0210 sets them).
+const HELP_EVENTS: usize = 0x3dcc;
+/// What the arena's lists put in a place's variable to send it out of the picture.
+const AWAY: i32 = -400;
 
 /// An object's size in the project.
 const OBJECT: usize = 0x138;
@@ -135,6 +164,7 @@ pub mod kind {
     pub const NUMBER: u8 = 3;
     pub const EXIT: u8 = 4;
     pub const PICTURE: u8 = 6;
+    pub const LEFT_OUT: u8 = 7;
 }
 
 /// The buttons in the links' order (0 up, 1 down, 2 left, 3 right, 4 confirm, 5 square, 6 triangle, 7 cancel),
@@ -163,6 +193,8 @@ pub struct Input {
 pub enum Ask {
     /// A sound effect (886e80(n | 0x80000000)).
     Sound(i32),
+    /// Gil paid (7859a0: nothing when there is not enough).
+    Pay(i32),
     /// The screens close: TOMenuHelpSetExtMode(mode, value) (natives 01fb / 01fa read them).
     Exit { mode: i32, value: i32 },
 }
@@ -170,6 +202,11 @@ pub enum Ask {
 /// The sphere monitor's state.
 #[derive(Debug, Clone)]
 pub struct SMonitor {
+    pub shows: Project,
+    /// The monsters' help data (the arena's prices).
+    monsters: Vec<u8>,
+    /// The object being run or drawn is the current one ([112a078]).
+    on_current: bool,
     /// The project (its objects are written as they run) and the texts.
     project: Vec<u8>,
     texts: Vec<u8>,
@@ -225,13 +262,17 @@ fn language_root(language_type: u32) -> &'static str {
 }
 
 impl SMonitor {
-    /// 770430(3): the project and the texts read, 776f00, 7767d0 (nothing for kind 3), 775de0: the first
-    /// object marked current on its page, with its actions.
-    pub fn open(vfs: &Vfs, language_type: u32) -> Result<SMonitor, String> {
+    /// 770430: the project and the texts read, 776f00, 7767d0 (the sphere monitor's rows the PC leaves out),
+    /// 775de0: the first object marked current on its page, with its actions.
+    pub fn open(vfs: &Vfs, shows: Project, language_type: u32) -> Result<SMonitor, String> {
         let root = language_root(language_type);
         let read = |f: &str| vfs.read(&format!("{root}/{f}")).map_err(|e| format!("{root}/{f}: {e}"));
-        let mut s = SMonitor::new(read(PAGE_FILE)?, read(TEXT_FILE)?);
+        let (pages, texts) = shows.files();
+        let mut s = SMonitor::new(shows, read(pages)?, read(texts)?);
         s.language_type = language_type;
+        if shows == Project::Arena {
+            s.monsters = vfs.read(MONSTER_FILE).map_err(|e| format!("{MONSTER_FILE}: {e}"))?.to_vec();
+        }
         Ok(s)
     }
 
@@ -244,8 +285,11 @@ impl SMonitor {
         self.reset_page();
     }
 
-    pub fn new(project: Vec<u8>, texts: Vec<u8>) -> SMonitor {
+    pub fn new(shows: Project, project: Vec<u8>, texts: Vec<u8>) -> SMonitor {
         let mut s = SMonitor {
+            shows,
+            monsters: Vec::new(),
+            on_current: false,
             project,
             texts,
             vars: vec![0; VARIABLES],
@@ -263,8 +307,38 @@ impl SMonitor {
             picture: None,
             language_type: 1,
         };
+        if shows == Project::SphereMonitor {
+            s.leave_out_rows();
+        }
         s.start();
         s
+    }
+
+    /// 7767d0 for the sphere monitor: two rows of page 13 and two of page 14 taken out of their lists (776910:
+    /// the rows above and below linked past them), the rows left moved together.
+    fn leave_out_rows(&mut self) {
+        for (page, out, moved) in
+            [(13, [7, 12], [(4, 0xb4), (8, 0xb8)]), (14, [5, 8], [(9, 0x88), (6, 0x84)])]
+        {
+            let objects = self.objects(page);
+            for k in out {
+                let Some(&o) = objects.get(k) else { continue };
+                let link = |button: usize| field::LINKS + button * 0xc + 8;
+                let (up, down) =
+                    (rd32(&self.project, o + link(0)) as usize, rd32(&self.project, o + link(1)) as usize);
+                for (at, to) in [(down + link(0), up), (up + link(1), down)] {
+                    if let Some(b) = self.project.get_mut(at..at + 4) {
+                        b.copy_from_slice(&(to as u32).to_le_bytes());
+                    }
+                }
+                self.project[o + field::KIND] = kind::LEFT_OUT;
+            }
+            for (k, y) in moved {
+                if let Some(&o) = objects.get(k) {
+                    wr16(&mut self.project, o + field::Y, y);
+                }
+            }
+        }
     }
 
     fn page_count(&self) -> usize {
@@ -351,6 +425,11 @@ impl SMonitor {
         // No object marked: none is current (page 0's texts jump to one).
     }
 
+    /// A monster's price in the arena.
+    fn price(&self, monster: i32) -> i32 {
+        rd32(&self.monsters, monster as usize * MONSTER_SIZE + MONSTER_PRICE) as i32
+    }
+
     /// A check function (the table c416d0's: the ones the project uses).
     fn check(&self, f: i16, arg: i32, ctx: &Context) -> i32 {
         let save = ctx.save;
@@ -362,6 +441,21 @@ impl SMonitor {
             4 => character_record(save, arg, 0x54),
             // MsImportantGet: the key item `arg` held.
             6 => i32::from(crate::items::has_key_item(save, arg as u16)),
+            // 772550: the gil held.
+            7 => crate::items::gil(save),
+            // 772620: a help event's bit (AtelSetHelpEventFlag).
+            9 => save
+                .get(HELP_EVENTS + usize::try_from(arg >> 3).unwrap_or(0))
+                .map_or(0, |b| i32::from(b >> (arg & 7) & 1)),
+            // 772790 (790af0): how many of a fiend the arena holds.
+            12 => crate::battle::end::captured(save, arg),
+            // 7729d0: the object run is the current one.
+            58 => i32::from(self.on_current),
+            // 772dc0: a fight's price.
+            251 if arg == LAST_FIGHT.0 => LAST_FIGHT.1,
+            251 => self.price(arg),
+            // 772e40: the gil left after paying it.
+            252 => (crate::items::gil(save) - self.price(arg)).max(0),
             // 86c470: the story's progress; 86c4b0: the sphere's place (save +0xea, native 020d).
             10 => i32::from(rd16(save, 0xbec) as u16),
             11 => i32::from(rd16(save, 0xea) as u16),
@@ -379,6 +473,14 @@ impl SMonitor {
     /// A command (the table c416dc's).
     fn command(&mut self, n: u16, v: i32) {
         match n {
+            // 773990 (7859a0): gil paid.
+            2 => self.asks.push(Ask::Pay(v)),
+            // 7739c0: the screens leave with the fight chosen (mode 1).
+            3 if self.leaving == 0 => {
+                self.exit = (1, v);
+                self.leaving = 1;
+            }
+            3 => {}
             // 773b10: a sound.
             8 => self.asks.push(Ask::Sound(v)),
             _ => log::error!("GAP: the sphere monitor's command {n} is not ported"),
@@ -444,6 +546,7 @@ impl SMonitor {
         self.trigger = input.trigger;
         self.mixed = input.repeat & 0xff0f | input.trigger & 0xf0;
         loop {
+            self.on_current = false;
             // An object of kind 2 still blinking takes the input away.
             if self
                 .objects(self.page)
@@ -474,6 +577,7 @@ impl SMonitor {
         let page_changed = self.seen_page != Some(self.page);
         self.seen_page = Some(self.page);
         for o in self.objects(self.page) {
+            self.on_current = self.current == Some(o);
             match self.u8(o, field::KIND) {
                 kind::TEXT => {
                     let n = self.i16(o, field::NUMBER) as i32 + self.var_of(o, field::NUMBER_VAR);
@@ -861,12 +965,73 @@ impl SMonitor {
         Some(format!("ffx_data/gamedata/ps3data/{folder}/helpgra/d3d11/help{n}.dds.phyre"))
     }
 
-    /// 76f850: what a frame shows of the page (module 0xb: no backdrop changes, 775a20; the cursor never hidden,
-    /// 774680), each object at its place moved by its motion; the exit objects (kind 4) take cancel; the
+    /// 775a20 (the arena's): the open list's window and its words moved to where the remaster's picture has them,
+    /// by the language; the original looks at one object past the page's last.
+    fn settle_arena_page(&mut self) {
+        let narrow = matches!(self.language_type, 3 | 5);
+        let (first, n) = self.page_objects(self.page);
+        for o in (0..=n).map(|k| first + k * OBJECT) {
+            let at = |s: &SMonitor| {
+                [field::X, field::Y, field::W, field::H].map(|f| i32::from(s.i16(o, f) as u16))
+            };
+            let [x, y, w, h] = at(self);
+            let place_var = self.i16(o, field::X_VAR);
+            let (to, size) = match (x, y, w, h) {
+                (0x236, 0xb3, ..) => ((0x23a, 0xaf), Some((0xa5, 0x2a))),
+                (0x236, 0x8a, ..) => ((0x23a, 0x89), Some((0xa0, 0x8a))),
+                (0x20e, 0xb3, 0xff, 0x37) => ((0x236, 0xb3), Some((0xaa, 0x24))),
+                _ if place_var < 2 || self.var(place_var) != AWAY => continue,
+                (0x23e, 0xc5, ..) if place_var > 8 => (self.arena_question_place(), None),
+                _ if place_var > 8 => continue,
+                (0x20e, 0x71, 0xff, _) if narrow => ((0x222, 0x80), Some((0xdc, 0xb1))),
+                (0x20e, 0x71, 0xff, _) => ((0x236, 0x8a), Some((0xaa, 0x89))),
+                (0x23e, 0x7e, ..) => (if narrow { (0x24d, 0x8c) } else { (0x261, 0x92) }, None),
+                (0x27a, 0xae, ..) => (if narrow { (0x25c, 0xbd) } else { (0x270, 0xb3) }, None),
+                (0x27a, 0xc6, ..) => (if narrow { (0x25c, 0xcb) } else { (0x270, 0xc1) }, None),
+                (0x28c, 0x107, ..) => (if narrow { (0x28c, 0xff) } else { (0x282, 0xeb) }, None),
+                (0x28c, 0x119, ..) => (if narrow { (0x28c, 0x111) } else { (0x282, 0xf9) }, None),
+                _ => continue,
+            };
+            wr16(&mut self.project, o + field::X, to.0);
+            wr16(&mut self.project, o + field::Y, to.1);
+            if let Some((w, h)) = size {
+                wr16(&mut self.project, o + field::W, w);
+                wr16(&mut self.project, o + field::H, h);
+            }
+        }
+    }
+
+    /// Where the arena's question stands, by the language.
+    fn arena_question_place(&self) -> (i16, i16) {
+        let x = match self.language_type {
+            2 | 3 => 0x25a,
+            10 | 11 => 0x276,
+            _ => 0x266,
+        };
+        (x, 0xbb)
+    }
+
+    /// 774680: the arena's cursor is not shown at its question.
+    fn cursor_hidden(&self) -> bool {
+        self.shows == Project::Arena
+            && self.current.is_some_and(|o| {
+                let var = self.i16(o, field::X_VAR);
+                var > 8
+                    && self.var(var) == AWAY
+                    && (self.i16(o, field::X), self.i16(o, field::Y)) == self.arena_question_place()
+            })
+    }
+
+    /// 76f850: what a frame shows of the page, each object at its place moved by its motion; the exit objects (kind 4) take cancel; the
     /// pictures (kind 6) find their file and size.
     pub fn draw(&mut self, ctx: &Context) -> Vec<Shown> {
         let mut shown = Vec::new();
+        if self.shows == Project::Arena {
+            self.settle_arena_page();
+        }
+        let cursor_hidden = self.cursor_hidden();
         for o in self.objects(self.page) {
+            self.on_current = self.current == Some(o);
             let a = self.var_of(o, field::NUMBER_VAR);
             let b = self.var_of(o, field::TEXT_VAR);
             let dx = self.var_of(o, field::X_VAR);
@@ -948,10 +1113,13 @@ impl SMonitor {
                         if run.window {
                             log::error!("GAP: a sphere monitor text asks for its window (775330)");
                         }
-                        shown.push(Shown::Text { bytes: run.bytes, at });
+                        shown.push(self.shown_text(run.bytes, [x, y]));
                     }
                     let colour = if run.small_numbers { 0x25 } else { 0 };
                     match run.number {
+                        Some((how @ (1 | 2), value)) if self.shows == Project::Arena => {
+                            shown.push(self.arena_number(how, value, [x, y], colour));
+                        }
                         Some((1, value)) => {
                             shown.push(Shown::Number { value, right: at[0] + 60.0, y: at[1], colour })
                         }
@@ -962,7 +1130,8 @@ impl SMonitor {
                     }
                 }
                 kind::SPRITE | kind::CURSOR
-                    if (kind == kind::SPRITE || self.current.is_some()) && !self.hidden(o, ctx) =>
+                    if (kind == kind::SPRITE || self.current.is_some() && !cursor_hidden)
+                        && !self.hidden(o, ctx) =>
                 {
                     shown.push(self.sprite(o, a, at));
                 }
@@ -1006,12 +1175,59 @@ impl SMonitor {
         shown
     }
 
-    /// 774cb0 (module 0xb): a sprite of the sheet (texture 0x2f04, 512 × 512): its cell (+0x16 + a in the sprite
-    /// table: u0, u1, v0, v1) over its place and size, in its colour; the cursor moves 2 · cos(8t) across.
+    /// A text at its place. The arena's (8e4af0): in US English a line at y 355 loses a ".disp" it begins with,
+    /// and the "Y…" at (214, 187) begins at 200.
+    fn shown_text(&self, mut bytes: Vec<u8>, at: [i32; 2]) -> Shown {
+        let mut x = at[0] as f32;
+        if self.shows == Project::Arena && self.language_type == 1 {
+            if at[1] == 0x163 && bytes.starts_with(&[0x48, 0x73, 0x78, 0x82, 0x7f]) {
+                bytes.drain(..5);
+            }
+            if at == [0xd6, 0xbb] && bytes.first() == Some(&0x68) {
+                x = 200.0;
+            }
+        }
+        Shown::Text { bytes, at: [x, at[1] as f32], arena: self.shows == Project::Arena }
+    }
+
+    /// The arena's numbers: the counts (8f3300; those of the lists' rows, x 185, stand by their digits) and the
+    /// smaller ones (8f3420), shadowed digits ending at the place.
+    fn arena_number(&self, how: u8, value: i32, at: [i32; 2], colour: u8) -> Shown {
+        let [mut x, y] = at;
+        let language = self.language_type;
+        let (dx, dy, scale) = if how == 1 {
+            if x == 0xb9 && (y - 0x5e) % 0x26 == 0 {
+                x = 0xb2
+                    + match (value > 9, language) {
+                        (false, _) => 0,
+                        (true, 0) => 3,
+                        (true, _) => 2,
+                    };
+            }
+            (4.0, if matches!(language, 0 | 9..=11) { -3.0 } else { -2.0 }, 0.8)
+        } else {
+            match language {
+                0 => (0.0, -5.5, 0.77),
+                9 => (0.0, -6.0, 0.8),
+                _ => (0.0, -5.0, 0.8),
+            }
+        };
+        Shown::ArenaNumber { value, right: (x + 0x3c) as f32 + dx, y: y as f32 + dy, colour, scale }
+    }
+
+    /// 774cb0: a sprite of its sheet (the sphere monitor has one, texture 0x2f04; the arena four, 0x132f00…, by
+    /// the cell's +8): its cell (+0x16 + a in the sprite table: u0, u1, v0, v1) over its place and size, in its
+    /// colour; the cursor moves 2 · cos(8t) across.
     fn sprite(&self, o: usize, a: i32, at: [f32; 2]) -> Shown {
         let table = rd32(&self.project, 0xc) as usize;
         let cell = table + usize::try_from(i32::from(self.i16(o, field::NUMBER)) + a).unwrap_or(0) * 0xc;
-        let t = |k: usize| f32::from(rd16(&self.project, cell + k)) / 512.0;
+        let sheet = match self.shows {
+            Project::SphereMonitor => 0,
+            Project::Arena => rd16(&self.project, cell + 8).clamp(0, 3) as u8,
+        };
+        // TOGetImageWH: the arena's last two sheets are 256 across.
+        let size = if sheet >= 2 { 256.0 } else { 512.0 };
+        let t = |k: usize| f32::from(rd16(&self.project, cell + k)) / size;
         let (w, h) = (f32::from(self.i16(o, field::W)), f32::from(self.i16(o, field::H)));
         let mut x = [at[0], at[0] + w];
         if self.u8(o, field::KIND) == kind::CURSOR {
@@ -1024,6 +1240,7 @@ impl SMonitor {
             corners: [x[0], at[1], x[1], at[1] + h],
             uv: [t(0), t(4), t(2), t(6)],
             rgba: [c[0], c[1], c[2], c[3]],
+            sheet: (self.shows, sheet),
         }
     }
 
@@ -1104,19 +1321,24 @@ pub struct TextRun {
     pub window: bool,
 }
 
-/// The sprite sheet (texture 0x2f04: 67cf39's file by the language type; none for 6–8).
-pub fn sheet_path(language_type: u32) -> Option<&'static str> {
-    Some(match language_type {
-        0 => "ffx_data/gamedata/ps3data/help/s_monitor/d3d11/0.dds.phyre",
-        1 => "ffx_data/gamedata/ps3data/help_us/s_monitor/d3d11/0.dds.phyre",
-        2 => "ffx_data/gamedata/ps3data/help_fr/s_monitor/d3d11/0.dds.phyre",
-        3 => "ffx_data/gamedata/ps3data/help_es/s_monitor/d3d11/0.dds.phyre",
-        4 => "ffx_data/gamedata/ps3data/help_de/s_monitor/d3d11/0.dds.phyre",
-        5 => "ffx_data/gamedata/ps3data/help_it/s_monitor/d3d11/0.dds.phyre",
-        9 => "ffx_data/gamedata/ps3data/help_kr/s_monitor/d3d11/0.dds.phyre",
-        10 => "ffx_data/gamedata/ps3data/help_ch/s_monitor/d3d11/0.dds.phyre",
+/// A sprite sheet's file (67cf39's by the language type; none for 6–8).
+pub fn sheet_path((shows, sheet): (Project, u8), language_type: u32) -> Option<String> {
+    let folder = match language_type {
+        0 => "help",
+        1 => "help_us",
+        2 => "help_fr",
+        3 => "help_es",
+        4 => "help_de",
+        5 => "help_it",
+        9 => "help_kr",
+        10 => "help_ch",
         _ => return None,
-    })
+    };
+    let project = match shows {
+        Project::SphereMonitor => "s_monitor",
+        Project::Arena => "mon_boku",
+    };
+    Some(format!("ffx_data/gamedata/ps3data/{folder}/{project}/d3d11/{sheet}.dds.phyre"))
 }
 
 /// 775820 (module 0xb): a help picture's size by the page and the picture (the others keep the object's own).
@@ -1136,12 +1358,14 @@ fn picture_size(page: usize, index: i32) -> Option<(i16, i16)> {
 /// What a frame shows, in the order drawn (menu units, 512 × 416).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shown {
-    /// A text (8e52e0: font 7, drop shadow) at its pen.
-    Text { bytes: Vec<u8>, at: [f32; 2] },
+    /// A text (8e52e0, the arena's 8e52b0: font 7, drop shadow) at its pen.
+    Text { bytes: Vec<u8>, at: [f32; 2], arena: bool },
     /// A number right-aligned at `right` (TOAdpValueFontMClutRight; colour 0x25 after code 0xf9).
     Number { value: i32, right: f32, y: f32, colour: u8 },
-    /// A cell of the sprite sheet (texture 0x2f04): its corners (x0, y0, x1, y1) and UVs (u0, v0, u1, v1).
-    Sprite { corners: [f32; 4], uv: [f32; 4], rgba: [u8; 4] },
+    /// A number of the arena's lists ending at `right` (9055c0: shadowed digits).
+    ArenaNumber { value: i32, right: f32, y: f32, colour: u8, scale: f32 },
+    /// A cell of a sprite sheet: its corners (x0, y0, x1, y1) and UVs (u0, v0, u1, v1), the sheet.
+    Sprite { corners: [f32; 4], uv: [f32; 4], rgba: [u8; 4], sheet: (Project, u8) },
     /// A help picture (774520: the whole file, 0x80 grey) at x, y, w, h.
     Picture { rect: [f32; 4], path: String },
 }
@@ -1154,7 +1378,7 @@ mod tests {
         let inst = aerugo_vfs::install_from_env()?;
         let mut vfs = Vfs::new();
         vfs.mount_install(&inst).ok()?;
-        SMonitor::open(&vfs, 1).ok()
+        SMonitor::open(&vfs, Project::SphereMonitor, 1).ok()
     }
 
     fn press(s: &mut SMonitor, ctx: &Context, button: u16) {
@@ -1191,5 +1415,51 @@ mod tests {
         press(&mut s, &ctx, pad::CONFIRM);
         assert_eq!(s.asks, vec![Ask::Exit { mode: 0, value: 1 }]);
         assert_eq!(s.leaving, 2);
+    }
+
+    fn arena() -> Option<SMonitor> {
+        let mut vfs = Vfs::new();
+        vfs.mount_install(&aerugo_vfs::install_from_env()?).ok()?;
+        SMonitor::open(&vfs, Project::Arena, 1).ok()
+    }
+
+    /// The arena: Besaid's list, its second fiend, "You sure about that?" with Yes: the price is paid (18 gil in
+    /// the data), the screens leave with mode 1 and the fight's number. Without the gil nothing is paid.
+    #[test]
+    fn a_fight_of_the_arena_is_bought() {
+        for (gil, bought) in [(90_000, true), (10, false)] {
+            let Some(mut s) = arena() else { return };
+            let mut save = vec![0u8; 0x68c0];
+            crate::items::add_gil(&mut save, gil);
+            save[0x420c..0x420c + 0x8b].fill(10);
+            save[HELP_EVENTS..HELP_EVENTS + 0x80].fill(0xff);
+            let ctx = Context { save: &save, monsters: &[] };
+            let wait = |s: &mut SMonitor| (0..40).for_each(|_| press(s, &ctx, 0));
+            wait(&mut s);
+            assert_eq!(s.page, 20);
+            for button in [pad::CONFIRM, pad::DOWN, pad::CONFIRM] {
+                press(&mut s, &ctx, button);
+                wait(&mut s);
+            }
+            assert_eq!(s.page, 2);
+            let numbers: Vec<i32> = s
+                .draw(&ctx)
+                .iter()
+                .filter_map(|d| match d {
+                    Shown::ArenaNumber { value, .. } => Some(*value),
+                    _ => None,
+                })
+                .collect();
+            assert!(numbers.contains(&10) && numbers.contains(&18) && numbers.contains(&gil), "{numbers:?}");
+            s.asks.clear();
+            press(&mut s, &ctx, pad::CONFIRM);
+            wait(&mut s);
+            assert_eq!(s.asks.contains(&Ask::Pay(18)), bought, "{:?}", s.asks);
+            let left = s.asks.iter().find_map(|a| match a {
+                Ask::Exit { mode, value } => Some((*mode, *value)),
+                _ => None,
+            });
+            assert_eq!(left.map(|l| l.0), bought.then_some(1), "{:?}", s.asks);
+        }
     }
 }

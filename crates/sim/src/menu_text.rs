@@ -83,6 +83,8 @@ enum Buttons {
     Menu,
     /// The help screens' (8e4e60: the sphere monitor's texts).
     Help,
+    /// The arena's lists' (8e4af0).
+    Arena,
 }
 
 /// Where the pictures go: the PS2 icons' and the remaster's swap of them (the image of a sheet).
@@ -110,9 +112,13 @@ impl MenuFont<'_> {
 
     /// 8e4e60's button: at 0.73, the pen's y + 3.5 in Japanese (4 + 8e5280's −0.5), else + 5 (2.5 higher for
     /// the shoulders, the directions' codes, 0x42, and 0x30 / 0x48 above y 350); the pen then goes 1 past it.
-    fn help_button(&self, c: &mut Canvas, code: u8, at: [f32; 2]) -> f32 {
+    /// The arena's (8e4af0): y + 4 in Japanese, else + 3.
+    fn help_button(&self, c: &mut Canvas, code: u8, at: [f32; 2], arena: bool) -> f32 {
         let [x, y] = at;
-        let y = if self.metrics.y_offset == 0.0 {
+        let japanese = self.metrics.y_offset == 0.0;
+        let y = if arena {
+            y + if japanese { 4.0 } else { 3.0 }
+        } else if japanese {
             y + 3.5
         } else {
             let high = matches!(code, 0x34..=0x37 | 0x20..=0x22 | 0x42)
@@ -132,10 +138,12 @@ impl MenuFont<'_> {
         }
     }
 
-    /// 8e4e60 (by 8e52e0, the sphere monitor's): a help text at its place, glyphs at 0.78 with their drop shadow,
-    /// lines 16 apart, its buttons by the help rule.
-    pub fn help_text(&self, c: &mut Canvas, bytes: &[u8], at: [f32; 2]) {
-        self.draw_with(c, bytes, at, colour::WHITE, 0.78, [0x80; 4], Back::Shadow, 16.0, Buttons::Help);
+    /// 8e4e60 (by 8e52e0, the sphere monitor's) and 8e4af0 (by 8e52b0, the arena's): a help text at its place,
+    /// glyphs at 0.78 with their drop shadow, lines 16 apart, its buttons by the help rule. The bottom line (y
+    /// 355) has its glyphs a little lower: 1 in Japanese, else 3, the arena's 2.
+    pub fn help_text(&self, c: &mut Canvas, bytes: &[u8], at: [f32; 2], arena: bool) {
+        let buttons = if arena { Buttons::Arena } else { Buttons::Help };
+        self.draw_with(c, bytes, at, colour::WHITE, 0.78, [0x80; 4], Back::Shadow, 16.0, buttons);
     }
 
     /// A text's width at a scale (the space after the last glyph left out).
@@ -280,6 +288,13 @@ impl MenuFont<'_> {
     ) {
         let m = self.metrics;
         let [mut x, mut y] = at;
+        let lower = match buttons {
+            Buttons::Help | Buttons::Arena if at[1] != 355.0 => 0.0,
+            Buttons::Help | Buttons::Arena if m.y_offset == 0.0 => 1.0,
+            Buttons::Help => 3.0,
+            Buttons::Arena => 2.0,
+            Buttons::Menu => 0.0,
+        };
         let mut colour = colour;
         let mut i = 0;
         while i < bytes.len() {
@@ -304,9 +319,9 @@ impl MenuFont<'_> {
                         }
                     }
                 }
-                0x0b if buttons == Buttons::Help => {
+                0x0b if buttons != Buttons::Menu => {
                     if let Some(&code) = bytes.get(i + 1) {
-                        x += self.help_button(c, code, [x, y]);
+                        x += self.help_button(c, code, [x, y], buttons == Buttons::Arena);
                     }
                 }
                 0x0b => match bytes.get(i + 1).and_then(|&b| crate::button_icons::advance(b, BUTTON_SCALE)) {
@@ -318,7 +333,7 @@ impl MenuFont<'_> {
                 },
                 _ => {
                     if let Some((index, _)) = glyph(&bytes[i..]) {
-                        let width = self.glyph_at(c, index, [x, y], scale, colour, rgba, back);
+                        let width = self.glyph_at(c, index, [x, y + lower], scale, colour, rgba, back);
                         x = m.snap(x) + m.advance(width, scale);
                     }
                 }

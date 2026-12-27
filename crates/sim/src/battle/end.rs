@@ -233,6 +233,11 @@ pub fn capture(save: &mut [u8], index: u16) -> bool {
     true
 }
 
+/// 790af0: how many of a monster (its arena number) the arena holds.
+pub fn captured(save: &[u8], index: i32) -> i32 {
+    save.get(CAPTURES + (index & 0xfff) as usize).map_or(0, |&n| i32::from(n))
+}
+
 /// The monsters captured, a count each (save +0x420c).
 const CAPTURES: usize = 0x420c;
 
