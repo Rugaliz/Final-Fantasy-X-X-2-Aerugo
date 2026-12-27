@@ -24,6 +24,7 @@ use super::{Program, Run};
 pub(crate) mod more;
 mod sea;
 pub(super) mod threads;
+mod veil;
 
 /// The reference's two work offsets (A, B).
 pub(super) fn works(r: &Run, rf: u32) -> (u32, u32) {
@@ -4322,8 +4323,10 @@ pub fn by_name(name: &'static str) -> Option<Program> {
         restart: Some(ke_mdl_tfd_uv_init),
         ..Program::default()
     };
-    if let Some(program) =
-        more::by_name(name).or_else(|| threads::by_name(name)).or_else(|| sea::by_name(name))
+    if let Some(program) = more::by_name(name)
+        .or_else(|| threads::by_name(name))
+        .or_else(|| sea::by_name(name))
+        .or_else(|| veil::by_name(name))
     {
         return Some(program);
     }

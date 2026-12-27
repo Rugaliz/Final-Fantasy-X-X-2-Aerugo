@@ -754,6 +754,20 @@ pub struct BodyCopyDraw {
     pub cut: Option<[f32; 4]>,
 }
 
+/// A texture over the whole picture at the frame's end (pppDrawFilter 756740, 756d20).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VeilDraw {
+    /// Its render entry's object.
+    pub object: u32,
+    pub page: u32,
+    pub size: [u32; 2],
+    pub blend: u8,
+    pub colour: [u8; 4],
+    /// Where on the texture the picture's lower left and upper right corners lie, in its widths and heights.
+    pub start: [f32; 2],
+    pub end: [f32; 2],
+}
+
 /// A layer over triangles in the world, each corner with its place on the texture and its strength (0xcf4 / 0xcf8 =
 /// 712ec0, 712690: the sheen on Zanmato's blade).
 #[derive(Debug, Clone, PartialEq)]
@@ -1066,6 +1080,8 @@ pub enum RenderCall {
     Pieces(Box<crate::et::pieces::PiecesDraw>),
     /// A model's loose triangles (0348's).
     Triangles(Box<metamorphosis_first::TrianglesDraw>),
+    /// A texture over the whole picture.
+    Veil(Box<VeilDraw>),
     /// The sheen on a blade.
     Sheen(Box<SheenDraw>),
     /// A weapon's trail.

@@ -2259,6 +2259,37 @@ pub fn strips(d: &super::StripsDraw) -> Mesh {
     }
 }
 
+/// The texture a veil asks for (its size's powers of two, 929910).
+pub fn veil_texture(d: &super::VeilDraw) -> Texture {
+    let power = |v: u32| (1..16).find(|&k| v as i32 <= 1 << k).unwrap_or(16);
+    let [width, height] = d.size.map(|v| 1u32 << (power(v) & 0xf));
+    Texture { page: d.page, format: 0x13, width, height }
+}
+
+/// A veil's mesh (756d20): a quad across the picture just in front of the camera, over everything, whatever its depth.
+pub fn veil(d: &super::VeilDraw, file: std::sync::Arc<str>, s: &Scene) -> Mesh {
+    const AWAY: f32 = 1.01;
+    let mut seg =
+        Segment { texture: Some(veil_texture(d)), file: Some(file), wraps: true, ..Segment::default() };
+    for (y, v) in [(-1.0, d.start[1]), (1.0, d.end[1])] {
+        for (x, u) in [(-1.0, d.start[0]), (1.0, d.end[0])] {
+            seg.positions.push([x, y, AWAY]);
+            seg.normals.push([0.0; 3]);
+            seg.colours.push(d.colour.map(|c| (f64::from(c) / 255.0) as f32));
+            seg.uvs.push([u, 1.0 - v]);
+        }
+    }
+    seg.indices.extend([0, 1, 2, 1, 3, 2]);
+    Mesh {
+        object: d.object,
+        properties: blend_properties(d.blend) | aerugo_formats::vfx_shader::ZTEST_DISABLE,
+        world: shape_world(s),
+        flash: None,
+        segments: vec![seg],
+        ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(true)
+    }
+}
+
 /// A sheen's mesh: added to the picture, sorted by a key that is never set. (712690 makes a second one of another texture,
 /// but reads its corners 16 bytes before the place 0434 has them at: they all fall on one point, and it is never seen.)
 pub fn sheen(d: &super::SheenDraw, lookup: &super::textures::Lookup) -> Option<Mesh> {

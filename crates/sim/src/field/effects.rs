@@ -22,7 +22,7 @@ pub struct Effects {
     pub no_file: bool,
     /// The effect camera's handle (DAT 112c22c[0], the one ET opcode 39 opens; 0 none).
     pub camera: u32,
-    /// The bodies (worker + 1) and models an ET overlay's bodies' status table holds while it runs.
+    /// The field's bodies (worker + 1) and their models that are in the ET machine's status table.
     pub et_bodies: Vec<(u32, u32)>,
     /// The event effects started so far (DAT 1133358: the start count in the effect's id).
     pub starts: u16,
@@ -65,6 +65,8 @@ pub struct ShapeEntries {
     shapes: std::collections::BTreeMap<ShapeKey, crate::ppp::vfx::ShapeEntry>,
     models: std::collections::BTreeMap<(u32, u32), ModelEntry>,
     threads: std::collections::BTreeMap<(u32, u32), crate::ppp::vfx::ThreadsEntry>,
+    /// The veils made (their objects).
+    veils: std::collections::BTreeSet<u32>,
     /// The texture coordinates distortions keep.
     kept: crate::ppp::vfx::KeptCoordinates,
     /// The lives of the things drawn, numbered at their first draw.
@@ -103,6 +105,7 @@ impl ShapeEntries {
                 RenderCall::ShapeDistort(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Threads(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
                 RenderCall::Trail(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
+                RenderCall::Veil(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
                 RenderCall::Sheen(d) => ShapeKey::Program { object: d.object, ref_index: 0 },
                 RenderCall::Wave(d) => ShapeKey::Program { object: d.object, ref_index: 0x15 },
                 RenderCall::Shape(d) => ShapeKey::Program { object: d.object, ref_index: d.ref_index },
@@ -305,6 +308,16 @@ impl ShapeEntries {
                 vfx.extend(crate::ppp::vfx::sheen(d, textures));
                 return;
             }
+            RenderCall::Veil(d) => {
+                // (Its first draw only makes its entry, once its texture is there.)
+                let file = textures.file_of(crate::ppp::vfx::veil_texture(d), None);
+                if let Some(file) = file
+                    && !self.veils.insert(d.object)
+                {
+                    vfx.push(crate::ppp::vfx::veil(d, file, scene));
+                }
+                return;
+            }
             RenderCall::Wave(d) => {
                 *alpha_scale = 256.0;
                 vfx.push(crate::et::wave::mesh(d, scene));
@@ -376,6 +389,7 @@ impl ShapeEntries {
                 self.shapes.remove(&ShapeKey::Program { object: *object, ref_index: 0 });
                 self.models.remove(&(*object, 0));
                 self.threads.remove(&(*object, 0));
+                self.veils.remove(object);
                 return;
             }
             _ => return,
@@ -613,7 +627,6 @@ pub fn et_boot(g: &mut FieldState) {
 pub fn et_frame(
     g: &mut FieldState,
     draw: bool,
-    api: Option<&mut (dyn crate::ppp::sdk::EffectApi + '_)>,
     view: crate::chr::elements::Mat,
     screen: crate::chr::elements::Mat,
 ) {
@@ -632,7 +645,8 @@ pub fn et_frame(
             map_id: g.map_id,
             event: u32::from(g.scene.unwrap_or(0)),
         };
-        et.eternal_frame(draw, &mut host, api);
+        let mut engine = super::field_engine::FieldEngine { st: g, rcef: Vec::new() };
+        et.eternal_frame(draw, &mut host, Some(&mut engine));
     }
     g.effects.vu = vu;
     g.crt_rand = crt;
@@ -681,9 +695,9 @@ pub fn frame_after_scripts(g: &mut FieldState) {
         g.cam_view.unwrap_or(crate::chr::elements::IDENTITY),
         g.cam_screen.unwrap_or(crate::chr::elements::IDENTITY),
     );
-    et_frame(g, false, None, view, screen);
+    et_bodies(g);
+    et_frame(g, false, view, screen);
     if matches!(g.effects.state, 4 | 5) {
-        et_bodies(g, true);
         let result = with_driver(g, |e, h| e.run(h));
         apply_field_asks(g);
         let (ready, done) = match result {
@@ -708,7 +722,6 @@ pub fn frame_after_scripts(g: &mut FieldState) {
 /// MsEventEffectProcess (788c00) at state 6: the overlay's second entry, then the free.
 fn event_effect_over(g: &mut FieldState) {
     with_driver(g, |e, h| e.stop(h));
-    et_bodies(g, false);
     camera_end(g);
     if g.effects.effect.is_some() {
         effect_free(g);
@@ -729,37 +742,34 @@ pub(super) fn freed_for_battle(g: &mut FieldState) {
     }
 }
 
-/// The field's bodies in the ET machine's status table while an ET overlay runs as an event effect: its scripts name
-/// a body by its model (opcode 64 5). Ch_Allocate puts every body there for its life (op_et_monster_init) in the
-/// original; here the table holds the field's only while such an effect reads it.
-fn et_bodies(g: &mut FieldState, running: bool) {
-    let bound: Vec<(u32, u32)> = if running && g.effects.effect.as_ref().is_some_and(|e| e.et.is_some()) {
-        (0..g.actors.len())
-            .filter(|&w| g.chrs.get(w).is_some_and(Option::is_some))
-            .filter_map(|w| Some((w as u32 + 1, u32::from(g.actors[w].model?))))
-            .collect()
-    } else {
-        Vec::new()
-    };
+/// The field's bodies in the ET machine: Ch_Allocate puts every body into the status table and starts its model's own
+/// ET data (op_et_monster_init 7fc780), Ch_Dispose takes it out with its effects (7fc450). Bodies made or let go since
+/// the last frame, in their workers' order. While a battle runs its own bodies have the table.
+fn et_bodies(g: &mut FieldState) {
+    let battle = g.battle_state.is_some();
+    let bound: Vec<(u32, u32)> = (0..g.actors.len())
+        .filter(|&w| !battle && g.chrs.get(w).is_some_and(Option::is_some))
+        .filter_map(|w| Some((w as u32 + 1, u32::from(g.actors[w].model?))))
+        .collect();
     if bound == g.effects.et_bodies {
         return;
     }
-    for (chr, _) in g.effects.et_bodies.iter().filter(|b| !bound.contains(b)) {
-        if let Ok(i) = usize::try_from(g.et.status.find(*chr)) {
-            g.et.status_free(i);
+    let old = std::mem::take(&mut g.effects.et_bodies);
+    let gone = old.iter().filter(|b| !bound.contains(b)).map(|b| b.0);
+    for chr in gone.collect::<Vec<_>>() {
+        if let Some(mask) = g.et.body_dispose(chr) {
+            use crate::ppp::sdk::EffectApi;
+            super::field_engine::FieldEngine { st: g, rcef: Vec::new() }.sounds_free(mask);
         }
     }
-    if !bound.is_empty() {
-        static OWN_DATA: std::sync::Once = std::sync::Once::new();
-        OWN_DATA.call_once(|| {
-            log::error!(
-                "GAP: the field's bodies enter the ET status table without their models' own ET data \
-                 (op_et_monster_init's file: its main script is not started)"
-            )
-        });
-    }
-    for &(chr, model) in &bound {
-        g.et.status_entry(chr, model, 0, true);
+    for &(chr, model) in bound.iter().filter(|b| !old.contains(b)) {
+        let data = g.model_effects.get(&(model as u16)).cloned().flatten();
+        let file = data.map_or(0, |d| g.et.chr_file(model as u16, &d));
+        if g.et.monster_init(chr, model, file)
+            && let Some(ch) = g.chrs[chr as usize - 1].as_mut()
+        {
+            ch.set_u32(0x408, 1);
+        }
     }
     g.effects.et_bodies = bound;
 }
@@ -860,7 +870,7 @@ pub fn frame_draw(g: &mut FieldState) {
         g.cam_view.unwrap_or(crate::chr::elements::IDENTITY),
         g.cam_screen.unwrap_or(crate::chr::elements::IDENTITY),
     );
-    et_frame(g, true, None, view, screen);
+    et_frame(g, true, view, screen);
     let running = matches!(g.effects.state, 4 | 5);
     if running {
         // A timeline effect sends its ready call from its draw entry.
@@ -1059,7 +1069,6 @@ pub(super) fn start_wait(g: &mut FieldState, worker: u8) -> u32 {
                 );
             }
             g.effects.state = 4;
-            et_bodies(g, true);
             with_driver(g, |e, h| e.start(h, id));
             0
         }
