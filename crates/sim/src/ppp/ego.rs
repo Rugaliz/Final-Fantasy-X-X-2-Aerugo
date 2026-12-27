@@ -291,6 +291,8 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
             let row = |m| super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == m)?.1;
             super::ego_files::seed_cannon_file(row(420)?, row(178)?)
         }
+        342 => super::ego_moves::ELEMENTAL_SHIFT_FILE,
+        426 => super::ego_moves::VITALITY_FILE,
         // (Its start adds the task itself, in the shape the scan does not know.)
         343 => EgoFile {
             task: super::ego_events::SPHERIMORPH_TASK,

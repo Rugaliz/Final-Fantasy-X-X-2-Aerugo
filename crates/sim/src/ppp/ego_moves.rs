@@ -1,11 +1,12 @@
 //! Moves on the Ego toolkit ([`super::ego`]) of one job each. 0379 Banish: the target aeon spins in a light that closes on it
 //! and is gone. 0173 Breath: threads of light from the attacker's mouth, one to each target. 0424 Sunburst: a sun over the
 //! field, the characters it does not burn out of sight while it stands. 0317 Cross Cleave: a blade of light goes round Seymour and
-//! cuts whom it passes. 0478 Jecht Bomber: a blast under the target, which bounces if it flies.
+//! cuts whom it passes. 0478 Jecht Bomber: a blast under the target, which bounces if it flies. 0342 Elemental Shift: the body goes
+//! through the elements' colours. 0426 Vitality is one of the plain bursts ([`super::ego_files`]); its globals are here.
 //!
-//! Decompiles: work/decomp/magic0379, magic0173, magic0424, magic0317, magic0478.
+//! Decompiles: work/decomp/magic0379, magic0173, magic0424, magic0317, magic0478, magic0342.
 
-use super::ego::{Class, Ctx, mat};
+use super::ego::{Class, Ctx, EgoFile, mat};
 use super::ego_threads::{aim_init, angled_cast_init, cast_arrived, pool_init};
 use super::ego_walk::{colours_to, done, middle_of_targets, motion, scale_of};
 use super::rcef::vu0_normalize;
@@ -28,6 +29,7 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
         173 => Some((m0173::TASK, m0173::JOB)),
         424 => Some((m0424::TASK, m0424::JOB)),
         146 => Some((super::holy::TASK, super::holy::JOB)),
+        342 => Some((m0342::TASK, m0342::JOB)),
         317 => Some((m0317::TASK, m0317::JOB)),
         478 => Some((m0478::TASK, m0478::JOB)),
         _ => None,
@@ -42,6 +44,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
         (424, m0424::JOB) => sunburst(c, task, d),
         (146, super::holy::JOB) => super::holy::job(c, task, d),
         (146, super::holy::COMES_JOB) => super::holy::job_comes(c, task, d),
+        (342, m0342::JOB) => elemental_shift(c, task, d),
         (317, m0317::JOB) => cross_cleave(c, task, d),
         (478, m0478::JOB) => jecht_bomber(c, task, d),
         (478, m0478::BOUNCES_JOB) => bounces(c, task, d),
@@ -771,6 +774,133 @@ fn bounces(c: &mut Ctx, task: u32, b: u32) {
     c.set_u32(b + LEFT, left);
 }
 
+/// 0426's globals (its draw entry calls an empty engine function first, so the scan does not know it).
+pub const VITALITY_FILE: EgoFile = EgoFile {
+    oef2: 0x1000_aaf0,
+    table: 0x1000_a640,
+    env: 0x1005_8d54,
+    heap: 0x1005_8d90,
+    heap_size: 0x10_0000,
+    group: 0,
+    stream: u32::MAX,
+    tag: 0x102d_a180,
+    parts_mat: 0x102d_a020,
+    frame: 0x102d_ae2c,
+    held: 0x1005_84c0,
+    state: 0x1005_84c8,
+    id: 0x102d_a194,
+    screen: 0x102d_ae40,
+    view: 0x102d_aea0,
+    view_copy: 0x102d_aee0,
+    fog: 0x102d_af50,
+    light: 0x102d_af20,
+    parts_place: 0x102d_9100,
+    parts_angles: 0x102d_ae00,
+    parts_scale: 0x102d_9140,
+    attacker: 0x102d_ade4,
+    target_count: 0x102d_ade0,
+    targets: 0x102d_ae80,
+    places: 0x102d_9960,
+    ground: 0x102d_8e00,
+    task: 0x102d_9180,
+    job: 0x1000_7130,
+    lights: [0x102d_af20, 0x102d_af30, 0x102d_af40],
+    roots: [0x102d_90e0, 0x102d_a1a0],
+};
+
+/// 0342's (it has no colour ramp, and none of what one keeps).
+pub const ELEMENTAL_SHIFT_FILE: EgoFile = EgoFile {
+    oef2: 0x1000_a9a0,
+    table: 0x1000_a638,
+    env: 0x1003_5184,
+    heap: 0x1003_51c0,
+    heap_size: 0x8_0000,
+    group: 0,
+    stream: u32::MAX,
+    tag: 0x102b_55e0,
+    parts_mat: 0x102b_5480,
+    frame: 0x102b_56ec,
+    held: 0x1003_4e04,
+    state: 0x1003_4e08,
+    id: 0x102b_55f4,
+    screen: 0x102b_5780,
+    view: 0x102b_5740,
+    view_copy: 0x102b_5700,
+    fog: 0,
+    light: 0x102b_57c0,
+    parts_place: 0x102b_5260,
+    parts_angles: 0x102b_56c0,
+    parts_scale: 0x102b_52a0,
+    attacker: 0x102b_56bc,
+    target_count: 0x102b_56b8,
+    targets: 0x102b_56f0,
+    places: 0x102b_52e0,
+    ground: 0x102b_5220,
+    task: m0342::TASK,
+    job: m0342::JOB,
+    lights: [0; 3],
+    roots: [0x102b_5240, 0x102b_5660],
+};
+
+mod m0342 {
+    pub const TASK: u32 = 0x1003_4e10;
+    pub const JOB: u32 = 0x1000_6c40;
+    pub const FOE: u32 = 0x102b_53e0;
+    /// Its middle (element 1) and the sound.
+    pub const MIDDLE: u32 = 0x102b_5600;
+    pub const SOUND: u32 = 0x102b_5680;
+    /// The light about it: scale, matrix, part.
+    pub const SCALE: u32 = 0x74;
+    pub const MATRIX: u32 = 0xa0;
+    pub const PART: u32 = 0x1f0;
+    /// The colours it goes through, fifteen frames each: red, yellow, green, light blue, blue, purple, and its own.
+    pub const COLOURS: [[f32; 3]; 7] = [
+        [1.0, 0.4, 0.4],
+        [1.0, 1.0, 0.4],
+        [0.4, 1.0, 0.4],
+        [0.4, 1.0, 1.0],
+        [0.4, 0.4, 1.0],
+        [1.0, 0.4, 1.0],
+        [1.0, 1.0, 1.0],
+    ];
+    pub const FIRST: u32 = 0x1e;
+    pub const LAST: u32 = 0x24;
+}
+
+/// 0342's job (10006c40).
+fn elemental_shift(c: &mut Ctx, task: u32, d: u32) {
+    use m0342::*;
+    let f = c.eg.layout.file;
+    let root = f.roots[0];
+    if c.u32(d + STATE) == 0 {
+        let attacker = c.u32(f.attacker);
+        c.chr_init(FOE, root, attacker, 0);
+        let handle = c.u32(FOE + HANDLE);
+        c.bone_pos_init(MIDDLE, root, handle, 1);
+        c.vec_init(d + SCALE, Class::Vec, root, [1.0, 1.0, 1.0, 0.2]);
+        c.std_mat_init(d + MATRIX, root, f.parts_mat, MIDDLE, f.parts_angles, d + SCALE);
+        c.part_in(d + PART, d + MATRIX, 0);
+        sounds(c, SOUND, f.parts_mat, MIDDLE, 0);
+        c.set_u32(d + STATE, FIRST);
+    }
+    match c.u32(d + STATE) {
+        state @ FIRST..=LAST if state == FIRST || 0xe < c.u32(d + COUNT) as i32 => {
+            let handle = c.u32(FOE + HANDLE);
+            if let Some(api) = c.h.api.as_deref_mut() {
+                api.shade_rgb(handle, COLOURS[(state - FIRST) as usize], 0xf);
+            }
+            return goes_on(c, d, COUNT, if state == LAST { OVER } else { state + 1 });
+        }
+        OVER => {
+            c.unlink(FOE);
+            c.chr_end(FOE);
+            c.item_remove(task);
+        }
+        _ => {}
+    }
+    counts(c, d + COUNT);
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::driver::Effect;
@@ -778,7 +908,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [146, 379, 173, 424, 317, 478] {
+        for magic in [146, 379, 173, 424, 317, 478, 342, 426] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
