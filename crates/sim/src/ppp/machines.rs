@@ -147,7 +147,7 @@ pub struct Machine {
     sparks: Vec<(usize, i32)>,
 }
 
-fn wrapped(v: f32) -> f32 {
+pub(super) fn wrapped(v: f32) -> f32 {
     use std::f32::consts::{PI, TAU};
     if v > PI {
         v - TAU

@@ -59,6 +59,7 @@ pub mod geneaux;
 mod giga_graviton;
 mod heave;
 pub mod heavenly_strike;
+mod hellbiter;
 mod hellfire;
 mod holy;
 pub mod ifrit_summon;

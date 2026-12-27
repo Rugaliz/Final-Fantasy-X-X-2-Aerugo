@@ -457,6 +457,8 @@ pub enum Job {
     Machine(super::machines::MachineJob),
     /// 0352's ([`super::mind_blast`]).
     Mind(super::mind_blast::MindJob),
+    /// 0349's and 0591's ([`super::hellbiter`]).
+    Hellbiter(super::hellbiter::BiteJob),
     Wakizashi(super::wakizashi::WakizashiJob),
     /// Zanmato's ([`super::zanmato`]).
     Zanmato(super::zanmato::ZanmatoJob),
@@ -586,6 +588,7 @@ pub enum Callback {
     /// 0380's ([`super::machines`]).
     Machine(super::machines::MachineCall),
     Mind(super::mind_blast::MindCall),
+    Hellbiter(super::hellbiter::BiteCall),
     BodyBright,
     BodyAway,
     BodyHidden,
@@ -1499,6 +1502,7 @@ impl Effect {
                 Job::Kozuka(j) => e.kozuka_job(t, h, j),
                 Job::Machine(j) => e.machine_job(t, h, task, j),
                 Job::Mind(j) => e.mind_job(t, h, j),
+                Job::Hellbiter(j) => e.hellbiter_job(t, h, j),
                 Job::Wakizashi(j) => e.wakizashi_job(t, h, j),
                 Job::Zanmato(j) => e.zanmato_job(t, h, j),
                 Job::VanishScript => {
@@ -1794,6 +1798,7 @@ impl Effect {
             | Callback::GroundMark(_)
             | Callback::Machine(_)
             | Callback::Mind(_)
+            | Callback::Hellbiter(_)
             | Callback::Smoke
             | Callback::Hellfire(_)
             | Callback::CircleSink
