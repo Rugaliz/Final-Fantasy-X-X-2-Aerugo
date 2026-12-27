@@ -507,3 +507,48 @@ fn dots(m: &mut Space, list: u32, paused: bool) -> (Vec<[f32; 3]>, Vec<[f32; 4]>
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chr::solid::{Standing, StandingPart, Triangle};
+
+    const LIST_AT: u32 = 0x1000;
+    const RING: u32 = 0x3000;
+
+    /// One triangle about the ring's middle: six pieces about its own middle; a ring as wide as it leaves them whole, one
+    /// that ends short of its corners cuts them, one gone takes them away.
+    #[test]
+    fn a_ring_wipes_the_pieces() {
+        let mut m = Space {
+            regions: vec![crate::ppp::Region { base: LIST_AT, bytes: vec![0; 0x3000] }],
+            ..Space::default()
+        };
+        let mut bone = IDENTITY;
+        bone[12] = 0.002;
+        let mesh = Standing {
+            texture: "".into(),
+            parts: vec![StandingPart {
+                bone,
+                vertices: vec![[0.0, 0.0, 30.0, 1.0], [0.0, 30.0, -30.0, 1.0], [0.0, -30.0, -30.0, 1.0]],
+                normals: Vec::new(),
+                runs: vec![vec![Triangle { vertices: [0, 1, 2], normals: [0; 3], uvs: [[0.0; 2]; 3] }]],
+            }],
+        };
+        take_apart(&mut m, LIST_AT, &mesh, &IDENTITY);
+        assert_eq!(m.u16(LIST_AT), 6);
+        // (The bone's place in thousandths.)
+        let first = LIST_AT + piece::HEAD;
+        assert_eq!(three(&m, first + piece::CORNERS), [2.0, 0.0, -10.0]);
+        assert_eq!(three(&m, first + piece::CORNERS + 0x10), [2.0, 0.0, 30.0]);
+        let strengths =
+            |m: &Space| -> Vec<u8> { (0..3).map(|c| m.u8(first + piece::STRENGTH + c * 0x10)).collect() };
+        for (radius, want, cut) in [(100.0, [128, 128, 128], 0), (32.0, [128, 25, 128], 1), (0.0, [0; 3], 0)]
+        {
+            m.set_f32(RING + 0x30, radius);
+            m.set_f32(RING + 0x34, 10.0);
+            wipe(&mut m, LIST_AT, RING);
+            assert_eq!((strengths(&m), m.u8(first + piece::CUT)), (want.to_vec(), cut), "radius {radius}");
+        }
+    }
+}
