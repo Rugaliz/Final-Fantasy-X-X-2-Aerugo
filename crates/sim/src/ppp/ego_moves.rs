@@ -505,7 +505,10 @@ fn cross_cleave(c: &mut Ctx, task: u32, d: u32) {
             }
             13 if 9 < count => return goes_on(c, d, COUNT, 14),
             14 => {
-                let uncut = (0..c.u32(TGTS + TARGET_COUNT)).fold(false, |any, k| cut_passed(c, d, k) || any);
+                let mut uncut = false;
+                for k in 0..c.u32(TGTS + TARGET_COUNT) {
+                    uncut |= cut_passed(c, d, k);
+                }
                 if !uncut || 0x1d < count {
                     for at in [COLOURS + 0x2c, COLOURS + 0x5c] {
                         (0..3).for_each(|k| c.set_f32(at + 4 * k, 1.0));
