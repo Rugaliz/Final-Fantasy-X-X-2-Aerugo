@@ -27,7 +27,7 @@ pub(super) const DARKER: f32 = f32::from_bits(0x3d3f_258c);
 pub(super) const LIGHTER: f32 = 0.035;
 /// What dissolves over the Reaper: its colour, and how fast Doom's runs.
 const OVER: [f32; 3] = [200.0 / 128.0, 30.0 / 128.0, 50.0 / 128.0];
-const OVER_SPEED: i32 = 0x3_9990;
+pub(super) const OVER_SPEED: i32 = 0x3_9990;
 const OVER_TEXTURE: u32 = 3;
 /// The colour of the screen as the blow falls.
 const FLASH: [u8; 3] = [0x60; 3];
@@ -579,30 +579,35 @@ impl Effect {
         if !death {
             s.scroll = at.wrapping_add(OVER_SPEED);
         }
-        let words = relocate::oef2_get(&self.space, self.layout.oef2, 2, OVER_TEXTURE);
-        let texture = super::vfx::Texture::from_words(self.space.u32(words), self.space.u32(words + 4));
         if let Some(body) = body {
-            let there = (s.shown * 128.0) as i32 as f32 / 128.0;
-            self.render.push(RenderCall::Specular(Box::new(SpecularDraw {
-                last: false,
-                body,
-                mode: 0,
-                texture,
-                parameters: SpecularParameters {
-                    uv_offset: [crate::et::own::scroll(at, texture.width), 0.0],
-                    float1: if death { 1.0 } else { s.shown },
-                    matrix: sized(IDENTITY, MODEL_UNIT),
-                    vector1: Some([OVER[0], OVER[1], OVER[2], there]),
-                    vector2: [texture.width as f32, texture.height as f32, 1.0, 0.0],
-                    lit: None,
-                },
-            })));
+            self.reaper_over(body, OVER_TEXTURE, at, s.shown, if death { 1.0 } else { s.shown });
         }
         if s.shown == 0.0 {
             s.gone = true;
             return false;
         }
         true
+    }
+
+    /// 10001b00: a texture of the file over the Reaper, `at` its run, as much there as the Reaper is.
+    pub(super) fn reaper_over(&mut self, body: usize, texture: u32, at: i32, shown: f32, float1: f32) {
+        let words = relocate::oef2_get(&self.space, self.layout.oef2, 2, texture);
+        let texture = super::vfx::Texture::from_words(self.space.u32(words), self.space.u32(words + 4));
+        let there = (shown * 128.0) as i32 as f32 / 128.0;
+        self.render.push(RenderCall::Specular(Box::new(SpecularDraw {
+            last: false,
+            body,
+            mode: 0,
+            texture,
+            parameters: SpecularParameters {
+                uv_offset: [crate::et::own::scroll(at, texture.width), 0.0],
+                float1,
+                matrix: sized(IDENTITY, MODEL_UNIT),
+                vector1: Some([OVER[0], OVER[1], OVER[2], there]),
+                vector2: [texture.width as f32, texture.height as f32, 1.0, 0.0],
+                lit: None,
+            },
+        })));
     }
 
     /// A schedule's last call.

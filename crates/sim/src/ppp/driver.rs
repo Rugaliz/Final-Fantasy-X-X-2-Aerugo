@@ -176,6 +176,7 @@ pub fn driver(magic: u32) -> Option<(Shape, Layout)> {
             Shape::OwnCommand(super::own_commands::OwnKind::Delta(super::delta_attack::DeltaForm::Short)),
             Layout { oef2: 0x1014_f1d0, table: 0x1023_85c8, work: BIT_PARTS_WORK, work_size: 0x13_b800 },
         ),
+        351 => own(OwnKind::MegaDeath, 0x1000_6020, 0x100c_a840, 0x8_0000),
         443 => own(OwnKind::Fury(super::death_fury::Furies::DeathFury), 0x1000_6f70, 0x1009_84e8, 0x8_0000),
         686 => own(OwnKind::Fury(super::death_fury::Furies::Foes), 0x1000_6f70, 0x1009_84e8, 0x8_0000),
         531 => own(OwnKind::Blaster(super::foe_commands::Blasts::Death), 0x1000_5020, 0x1009_4fc0, work_size),

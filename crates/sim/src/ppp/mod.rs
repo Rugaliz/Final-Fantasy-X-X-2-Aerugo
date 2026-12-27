@@ -72,6 +72,7 @@ pub mod lancet;
 pub mod lunge;
 mod machines;
 mod magus_summon;
+mod mega_death;
 mod meteor;
 pub mod meteor_strike;
 pub mod mind_blast;
