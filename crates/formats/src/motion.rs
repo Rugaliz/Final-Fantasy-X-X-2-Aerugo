@@ -63,6 +63,8 @@ pub struct Motion {
     pub channels: Vec<Channel>,
     /// What happens at given frames (sounds, face patterns, …).
     pub events: Vec<MotionEvent>,
+    /// Where each channel's stream starts in the file (0: it has none).
+    pub streams: Vec<u32>,
 }
 
 /// A motion event: it fires once the motion's frame reaches `start` (unless the frame was already at `end` or
@@ -134,6 +136,7 @@ impl Motion {
         }
         let n = joints as usize * CHANNELS_PER_JOINT;
         let mut channels = Vec::with_capacity(n);
+        let mut streams = vec![0; n];
         for c in 0..n {
             let word = u32_at(d, bits_at + (c / 16) * 4)?;
             let kind = (word >> ((c % 16) * 2)) & 3;
@@ -152,6 +155,7 @@ impl Motion {
                     }
                     let data =
                         d.get(values + 2..values + size).ok_or(MotionError::Truncated("channel data"))?;
+                    streams[c] = values as u32 + 2;
                     values += size;
                     Channel::Frames(decode_stream(data, frames.max(1) as usize))
                 }
@@ -173,7 +177,14 @@ impl Motion {
                 e = e.wrapping_add_signed(isize::from(words) * 4 + 8);
             }
         }
-        Ok(Motion { frames, joints, rate, channels, events })
+        Ok(Motion { frames, joints, rate, channels, events, streams })
+    }
+
+    /// A channel's first `frames` values with the stream read on past its end, through whatever follows it in the
+    /// file `d`: what a range that ends after the motion's own frames shows.
+    pub fn read_on(&self, d: &[u8], channel: usize, frames: usize) -> Vec<i16> {
+        let from = self.streams.get(channel).map_or(d.len(), |&at| at as usize);
+        decode_stream(d.get(from..).unwrap_or(&[]), frames)
     }
 
     /// Pose of a joint at an integer frame.
@@ -449,6 +460,9 @@ mod tests {
         let p = m.joint(0, 0);
         assert!((p.rotation[1] - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
         assert_eq!(p.scale, [1.0; 3]);
+        // Read on past its two frames: the constant's bytes (0x00, 0x04) come next as two more differences.
+        assert_eq!(m.read_on(&d, 0, 4), vec![16, 32, 32, 36]);
+        assert_eq!(m.streams[1], 0);
     }
 
     #[test]

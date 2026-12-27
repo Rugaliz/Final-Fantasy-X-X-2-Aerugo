@@ -201,8 +201,8 @@ pub struct Player {
     loops: i16,
     wait: i16,
     decoded: i32,
-    /// The clock ran past the record's own frames (said once a record).
-    ran_past: bool,
+    /// Once the clock runs past the record's own frames: each stream's values as far as it has been read on.
+    read_on: Vec<Vec<i16>>,
     rate: i32,
     /// The channels the last frame moved (the motion step sets their dirty bytes: all of them while the blend runs, then
     /// the ones with frame values); the element pass writes only those into the elements.
@@ -286,7 +286,7 @@ impl Player {
             loops: 0,
             wait: 0,
             decoded: 0,
-            ran_past: false,
+            read_on: Vec::new(),
             rate: 0,
             dirty: vec![false; joints * 9],
             posed: false,
@@ -454,7 +454,7 @@ impl Player {
     fn setup(&mut self, group: &Arc<MotionGroup>, record: usize) {
         let Some(m) = group.motions.get(record) else { return };
         self.rate = i32::from(m.rate as i16);
-        self.ran_past = false;
+        self.read_on.clear();
         self.record = Some((group.clone(), record));
         let joints = (self.channels.len() / 9).min(m.joints as usize);
         self.touched = self.touched.max(joints);
@@ -484,21 +484,19 @@ impl Player {
     fn decode(&mut self, n: i32) {
         let Some((group, record)) = &self.record else { return };
         let Some(m) = group.motions.get(*record) else { return };
-        // (The original reads on through whatever follows each channel.)
-        if n > 0 && self.decoded + n > i32::from(m.frames.max(1)) && !self.ran_past {
-            self.ran_past = true;
-            log::error!(
-                "GAP: a motion of {:#x} runs past its {} frames: its last pose is held",
-                group.chr_id,
-                m.frames
-            );
+        // (The decoder knows no end: past the motion's frames it reads on through what follows in the file.)
+        let want = (self.decoded + n).max(0) as usize;
+        if want > usize::from(m.frames.max(1)) && self.read_on.first().is_none_or(|v| v.len() < want) {
+            let frames = want.next_power_of_two();
+            self.read_on = self.streams.iter().map(|&i| m.read_on(&group.data, i, frames)).collect();
         }
-        for &i in &self.streams {
+        for (k, &i) in self.streams.iter().enumerate() {
             let Some(Channel::Frames(v)) = m.channels.get(i) else { continue };
+            let v = self.read_on.get(k).unwrap_or(v);
             let c = &mut self.channels[i];
-            for k in 0..n.max(0) {
+            for step in 0..n.max(0) {
                 c.prev = c.cur;
-                let at = (self.decoded + k).max(0) as usize;
+                let at = (self.decoded + step).max(0) as usize;
                 c.cur = v.get(at.min(v.len().saturating_sub(1))).copied().unwrap_or(0);
             }
         }
