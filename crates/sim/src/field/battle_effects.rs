@@ -637,6 +637,11 @@ impl EffectApi for BattleEngine<'_> {
     fn own_body_motion(&mut self, handle: u32, motion: u32) -> i32 {
         handle_slot(handle).map_or(-1, |s| crate::battle::bodies::own_body_motion(self.b, s, motion as i32))
     }
+    fn motion_clock(&self, handle: u32) -> i32 {
+        handle_slot(handle)
+            .and_then(|s| self.b.bodies.get(s))
+            .map_or(0, |body| body.chr.i32(crate::chr::MOTION_CLOCK))
+    }
     fn effect_speed(&mut self, slot: u8, speed: i32) {
         let s = usize::from(slot);
         if s >= r::FULL_SLOTS {

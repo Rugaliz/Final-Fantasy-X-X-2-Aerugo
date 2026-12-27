@@ -25,6 +25,7 @@ pub enum OwnKind {
     Obliteration,
     Earthquake,
     Reaper(super::reaper::Reaps),
+    Fury(super::death_fury::Furies),
     Delta(super::delta_attack::DeltaForm),
     Extract(super::extract::Extracts),
     Separation,
@@ -39,7 +40,7 @@ impl OwnKind {
         match self {
             OwnKind::Obliteration => Some(0x1000_5020),
             OwnKind::Earthquake => Some(0x1000_5620),
-            OwnKind::Reaper(_) | OwnKind::Blaster(_) => None,
+            OwnKind::Reaper(_) | OwnKind::Fury(_) | OwnKind::Blaster(_) => None,
             OwnKind::Delta(form) => Some(form.file().group),
             OwnKind::Extract(_) | OwnKind::Separation | OwnKind::SelfDestruct => Some(0x1000_4020),
             OwnKind::Immolation => Some(0x1000_5020),
@@ -51,6 +52,7 @@ impl OwnKind {
             OwnKind::Obliteration => OwnCommand::Obliteration(Box::default()),
             OwnKind::Earthquake => OwnCommand::Earthquake(Box::default()),
             OwnKind::Reaper(k) => OwnCommand::Reaper(Box::new(super::reaper::Reaper::new(k))),
+            OwnKind::Fury(k) => OwnCommand::Fury(Box::new(super::death_fury::Fury::new(k))),
             OwnKind::Delta(form) => OwnCommand::Delta(Box::new(super::delta_attack::DeltaAttack::new(form))),
             OwnKind::Extract(k) => OwnCommand::Extract(Box::new(super::extract::Extract::new(k))),
             OwnKind::Separation => OwnCommand::Separation(Box::default()),
@@ -67,6 +69,7 @@ pub enum OwnCommand {
     Obliteration(Box<Obliteration>),
     Earthquake(Box<Earthquake>),
     Reaper(Box<super::reaper::Reaper>),
+    Fury(Box<super::death_fury::Fury>),
     Delta(Box<super::delta_attack::DeltaAttack>),
     Extract(Box<super::extract::Extract>),
     Separation(Box<super::foe_commands::Separation>),
@@ -213,10 +216,11 @@ impl Effect {
             log::error!("GAP: effect {}: a battle effect's driver runs without the battle", self.magic);
             return;
         };
-        let mask = if matches!(o, OwnCommand::Reaper(_)) { 0x2000 } else { 0x100 };
+        let mask = if matches!(o, OwnCommand::Reaper(_) | OwnCommand::Fury(_)) { 0x2000 } else { 0x100 };
         api.sounds_cue(&EffectSound::sequences(&self.space, self.layout.oef2, 0, 1000), mask);
         match o {
             OwnCommand::Reaper(s) => self.reaper_start(s, h, id),
+            OwnCommand::Fury(s) => self.fury_start(s, h, id),
             OwnCommand::Delta(d) => self.delta_start(d, h, id),
             OwnCommand::Extract(e) => self.extract_start(e, h, id),
             OwnCommand::Separation(s) => self.separation_start(s, h, id),
@@ -306,6 +310,7 @@ impl Effect {
                 }
             }
             OwnCommand::Reaper(s) => _ = s.ready_step(h),
+            OwnCommand::Fury(s) => _ = s.ready_step(h),
             OwnCommand::Delta(d) => self.delta_run(d, h),
             OwnCommand::Extract(e) => self.extract_run(e, h),
             OwnCommand::Separation(s) => self.separation_run(s, h),
@@ -321,6 +326,7 @@ impl Effect {
             OwnCommand::Obliteration(o) if o.ready.moving => self.obliteration_draw(o, h),
             OwnCommand::Earthquake(q) if q.ready.moving => self.earthquake_draw(q, h),
             OwnCommand::Reaper(s) if s.ready.moving => self.reaper_draw(s, h),
+            OwnCommand::Fury(s) if s.ready.moving => self.fury_draw(s, h),
             OwnCommand::Delta(d) => self.delta_draw(d, h),
             OwnCommand::Extract(e) => self.extract_draw(e, h),
             OwnCommand::Separation(s) => self.separation_draw(s, h),
@@ -340,6 +346,7 @@ impl Effect {
                 }
             }
             OwnCommand::Reaper(s) => self.reaper_stop(s, h),
+            OwnCommand::Fury(s) => self.fury_stop(s, h),
             OwnCommand::Delta(d) => self.delta_stop(d),
             OwnCommand::Extract(e) => self.event_part_free(h, e.part()),
             OwnCommand::Separation(s) => self.separation_stop(s, h),

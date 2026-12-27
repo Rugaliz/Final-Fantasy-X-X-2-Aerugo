@@ -13,18 +13,18 @@ use super::{Part, RenderCall, SpecularDraw, SpecularParameters, relocate};
 use crate::chr::elements::{IDENTITY, Mat, apply4, mul};
 
 /// The Reaper's model, and its motions: Death's on a kill and else, Doom's.
-const MODEL: u16 = 0x3015;
+pub(super) const MODEL: u16 = 0x3015;
 const KILLS: [u32; 3] = [0xc1, 0xc3, 0xc4];
 const FAILS: [u32; 2] = [0xc1, 0xc2];
-const DOOMS: [u32; 3] = [0xb1, 0xbb, 0xbc];
+pub(super) const DOOMS: [u32; 3] = [0xb1, 0xbb, 0xbc];
 /// The option point of a body the Reaper looks at.
-const MIDDLE: u32 = 0x10;
+pub(super) const MIDDLE: u32 = 0x10;
 /// A thousandth: the size of a model as its file has it.
 const MODEL_UNIT: f32 = f32::from_bits(0x3a83_126f);
 /// How far the scene goes dark, and by how much a frame.
-const DARK: f32 = 0.3;
-const DARKER: f32 = f32::from_bits(0x3d3f_258c);
-const LIGHTER: f32 = 0.035;
+pub(super) const DARK: f32 = 0.3;
+pub(super) const DARKER: f32 = f32::from_bits(0x3d3f_258c);
+pub(super) const LIGHTER: f32 = 0.035;
 /// What dissolves over the Reaper: its colour, and how fast Doom's runs.
 const OVER: [f32; 3] = [200.0 / 128.0, 30.0 / 128.0, 50.0 / 128.0];
 const OVER_SPEED: i32 = 0x3_9990;
@@ -262,7 +262,7 @@ fn facing(ahead: [f32; 4], at: [f32; 4]) -> Mat {
     [x[0], x[1], x[2], 0.0, y[0], y[1], y[2], 0.0, z[0], z[1], z[2], 0.0, at[0], at[1], at[2], 1.0]
 }
 
-fn sized(mut m: Mat, k: f32) -> Mat {
+pub(super) fn sized(mut m: Mat, k: f32) -> Mat {
     m[..12].iter_mut().for_each(|v| *v *= k);
     m
 }
@@ -397,14 +397,14 @@ impl Effect {
         }
     }
 
-    fn reaper_sound(&self, h: &mut Host, n: u32, at: [f32; 4]) {
+    pub(super) fn reaper_sound(&self, h: &mut Host, n: u32, at: [f32; 4]) {
         let sound = relocate::oef2_get(&self.space, self.layout.oef2, 6, n);
         if let Some(api) = h.api.as_deref_mut() {
             api.sound_play(EffectSound::of(&self.space, sound), at, 0x100);
         }
     }
 
-    fn reaper_part(&mut self, h: &mut Host, record: u32, at: [f32; 4], size: f32) -> Part {
+    pub(super) fn reaper_part(&mut self, h: &mut Host, record: u32, at: [f32; 4], size: f32) -> Part {
         let mut part = self.event_part(h, record);
         part.place = place_block([at[0], at[1], at[2]], [0; 3], size);
         part
@@ -553,7 +553,7 @@ impl Effect {
         }
     }
 
-    fn reaper_placed(&mut self, part: &mut Part, h: &mut Host) -> bool {
+    pub(super) fn reaper_placed(&mut self, part: &mut Part, h: &mut Host) -> bool {
         let frame = place_frame(&part.place);
         !self.event_part_step(h, part, frame)
     }

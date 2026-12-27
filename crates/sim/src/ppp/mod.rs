@@ -23,6 +23,7 @@ pub mod bribe;
 pub mod camera_rig;
 mod camisade;
 pub mod charge;
+mod death_fury;
 mod delta_attack;
 pub mod diamond_dust;
 mod double_reaper;
