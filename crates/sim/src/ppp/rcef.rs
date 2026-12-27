@@ -687,20 +687,81 @@ impl Ctx<'_, '_, '_> {
             self.anime_step(t);
         }
         if self.e.space.u8(t + task::MODEL) & 1 != 0 {
-            log::error!(
-                "GAP: effect {}: rcef's model draw (pppDrawMdlSemi 92f510) is not ported",
-                self.e.magic
-            );
+            self.model_draw(t);
         }
+    }
+
+    /// An object's colour (its floats, 1 for 128) as a draw takes it.
+    fn draw_colour(&self, at: u32) -> [u8; 4] {
+        std::array::from_fn(|k| ((self.f32(at + 4 * k as u32) * 128.0) as i32).clamp(0, 0xff) as u8)
+    }
+
+    /// 92f510: the object's model at its world matrix, with its flags (+0x10) and blend (+0x18).
+    fn model_draw(&mut self, t: u32) {
+        let m = t + task::MODEL;
+        let world = self.mat(self.u32(m + 0x80));
+        let matrix = mul(&self.e.world, &world);
+        self.set_mat(m + 0x88, &matrix);
+        let (flags, blend) = (self.u32(m + 0x10), self.e.space.u8(m + 0x18));
+        let draw = super::ModelDraw {
+            object: m,
+            ref_index: 0,
+            record: 0,
+            model: self.u32(m + 4),
+            flags,
+            blend,
+            texture_word: 0,
+            offsets: (0, 0),
+            colour: self.draw_colour(self.u32(m + 0x84)),
+            matrix,
+            work: self.u32(m + 0x3c),
+            work_matrix: Some(world),
+            vertices: 0,
+            second: 0,
+            part_word: 0,
+            create: super::programs::blend_state(blend),
+            semi: flags & 4 != 0,
+            finish: false,
+            fade: None,
+            lights: None,
+        };
+        self.e.render.push(super::RenderCall::Model(Box::new(draw)));
+    }
+
+    /// rcefAnimeProc (92f290): the sprite animation's frame at the object's world matrix, over eight times the shape
+    /// buffer the others have.
+    fn anime_draw(&mut self, t: u32) {
+        let a = t + task::ANIME;
+        let world = self.mat(self.u32(a + 0x48));
+        let matrix = mul(&self.e.world, &world);
+        self.set_mat(a + 0x50, &matrix);
+        let shape = self.u32(a + 4);
+        let frame = u32::from(self.e.space.u16(a + 0x42));
+        let pieces = shape.wrapping_add(self.e.space.u16(shape + 0x10 + frame * 8) as i16 as i32 as u32);
+        let blend = self.e.space.u8(pieces.wrapping_add(self.u32(pieces + 4)) + 4);
+        let draw = super::ShapeDraw {
+            object: a,
+            ref_index: 0,
+            entry: 0,
+            shape,
+            frame,
+            flags: 0,
+            colour: self.draw_colour(self.u32(a + 0x4c)),
+            matrix,
+            work_matrix: None,
+            create: Some(super::programs::blend_state(blend)),
+            path3: false,
+            age: 0,
+        };
+        self.e.render.push(super::RenderCall::Shape(Box::new(draw)));
     }
 
     /// 92fee0: an object's end: its part's end (92efc0, nothing), its sprite's and model's render entries
     /// given back (InitVFXRenderDataShp).
     fn object_end(&mut self, t: u32) {
-        log::trace!(
-            "effect {}: rcef object {t:#x}: its sprite and model render entries are the renderer's",
-            self.e.magic
-        );
+        for object in [t + task::ANIME, t + task::MODEL] {
+            self.e.render.push(super::RenderCall::Destroy { object, ref_index: 0 });
+        }
     }
 
     /// rcefObjCalcLocalMatrix (92f9d0): the speeds and pushes added (place, turn, scale: x, y, z; colour: all
@@ -1400,7 +1461,7 @@ impl Ctx<'_, '_, '_> {
     }
 
     /// 0x7a8 (925690 → 92f6b0): the object's model from the file's entry `n` (OEF2 kind 4): alive, following
-    /// the object's world matrix and colour (its draw is the renderer's).
+    /// the object's world matrix and colour (drawn after every run: `model_draw`).
     pub fn model(&mut self, t: u32, n: u32) {
         let data = relocate::oef2_entry(&self.e.space, self.main(main::FILE), 4, n);
         let m = t + task::MODEL;
@@ -1509,10 +1570,7 @@ impl Ctx<'_, '_, '_> {
     /// past the frame's length the next frame, past the last one either back to the first (the frame's +0x14
     /// bit 7) or the animation ends on its last frame.
     fn anime_step(&mut self, t: u32) {
-        log::error!(
-            "GAP: effect {}: rcef's sprite animation draw (rcefAnimeProc) is not ported",
-            self.e.magic
-        );
+        self.anime_draw(t);
         let a = t + task::ANIME;
         let m = &mut self.e.space;
         let data = m.u32(a + 4);
