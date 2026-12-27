@@ -453,6 +453,8 @@ pub enum Job {
     VanishScript,
     /// 0431's.
     Kozuka(super::kozuka::KozukaJob),
+    /// 0269's and 0380's ([`super::machines`]).
+    Machine(super::machines::MachineJob),
     Wakizashi(super::wakizashi::WakizashiJob),
     /// Zanmato's ([`super::zanmato`]).
     Zanmato(super::zanmato::ZanmatoJob),
@@ -579,6 +581,8 @@ pub enum Callback {
     ShellFades,
     /// 0431's 10003d30: the burst where a knife strikes (the part's value the knife).
     KnifeStrikes,
+    /// 0380's ([`super::machines`]).
+    Machine(super::machines::MachineCall),
     BodyBright,
     BodyAway,
     BodyHidden,
@@ -1490,6 +1494,7 @@ impl Effect {
                 Job::DiamondTrail => e.diamond_trail(t, h),
                 Job::DiamondShards => e.diamond_shards_fly(t, h),
                 Job::Kozuka(j) => e.kozuka_job(t, h, j),
+                Job::Machine(j) => e.machine_job(t, h, task, j),
                 Job::Wakizashi(j) => e.wakizashi_job(t, h, j),
                 Job::Zanmato(j) => e.zanmato_job(t, h, j),
                 Job::VanishScript => {
@@ -1783,6 +1788,7 @@ impl Effect {
             | Callback::PointElement(_)
             | Callback::VenomDrop
             | Callback::GroundMark(_)
+            | Callback::Machine(_)
             | Callback::Smoke
             | Callback::Hellfire(_)
             | Callback::CircleSink
@@ -2185,7 +2191,7 @@ impl Effect {
     }
 
     /// The target of each hit, in a random order that gives every target its hits (0680's 10001ee0, 0681's 10001080).
-    fn hits_shuffled(&self, t: &Toolkit, h: &mut Host) -> Vec<usize> {
+    pub(super) fn hits_shuffled(&self, t: &Toolkit, h: &mut Host) -> Vec<usize> {
         let targets = &t.frame.targets;
         let total = targets.total_hits.max(0) as usize;
         if targets.slots.len() < 2 {

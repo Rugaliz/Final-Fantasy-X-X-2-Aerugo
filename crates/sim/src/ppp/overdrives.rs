@@ -190,6 +190,9 @@ pub enum Overdrive {
     Bulldoze,
     /// 0275 ([`super::voodoo`]).
     Voodoo,
+    /// 0269 and 0380 ([`super::machines`]).
+    Gatling,
+    Desperado,
     /// 0171 Breath ([`super::breath`]).
     Breath,
 }
@@ -1939,6 +1942,14 @@ pub fn layout(
             Overdrive::Bulldoze,
             Layout { oef2: 0x1000_80c0, table: 0x1000_7110, work: 0x100a_b590, work_size: 0x4_0000 },
         ),
+        269 => plain(
+            Overdrive::Gatling,
+            Layout { oef2: 0x1000_7a60, table: 0x1000_70a8, work: 0x1008_5710, work_size: 0x4_0000 },
+        ),
+        380 => plain(
+            Overdrive::Desperado,
+            Layout { oef2: 0x1000_7b20, table: 0x1000_70d0, work: 0x1009_4e60, work_size: 0x4_0000 },
+        ),
         275 => plain(
             Overdrive::Voodoo,
             Layout { oef2: 0x1000_71c0, table: 0x1000_6130, work: 0x1009_43d0, work_size: 0x4_0000 },
@@ -2193,6 +2204,8 @@ pub struct OverdriveState {
     pub shell: Option<super::shell_end::Shell>,
     /// 0431's.
     pub kozuka: Option<Box<super::kozuka::Kozuka>>,
+    /// 0269's and 0380's.
+    pub machine: Option<Box<super::machines::Machine>>,
     /// 0432's.
     pub wakizashi: Option<Box<super::wakizashi::Wakizashi>>,
     /// Zanmato's.
@@ -2724,6 +2737,7 @@ impl OverdriveState {
             graviton: None,
             diamond: None,
             kozuka: None,
+            machine: None,
             wakizashi: None,
             zanmato: None,
             pull: None,
@@ -2949,6 +2963,8 @@ impl Effect {
             Overdrive::Spatter => Some(Effect::spatter_set_up as _),
             Overdrive::Smoke => Some(Effect::smoke_set_up as _),
             Overdrive::Bulldoze => Some(Effect::bulldoze_set_up as _),
+            Overdrive::Gatling => Some(Effect::gatling_set_up as _),
+            Overdrive::Desperado => Some(Effect::desperado_set_up as _),
             Overdrive::Voodoo => Some(Effect::voodoo_set_up as _),
             Overdrive::FoeMove | Overdrive::SonicTail => Some(Effect::foe_move_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
@@ -3292,6 +3308,8 @@ impl Effect {
             | Overdrive::FoeMove
             | Overdrive::Bulldoze
             | Overdrive::Voodoo
+            | Overdrive::Gatling
+            | Overdrive::Desperado
             | Overdrive::SonicTail
             | Overdrive::StoneBreath
             | Overdrive::MeteorStrike

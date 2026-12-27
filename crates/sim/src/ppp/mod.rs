@@ -69,6 +69,7 @@ mod kilika;
 mod kozuka;
 pub mod lancet;
 pub mod lunge;
+mod machines;
 mod magus_summon;
 mod meteor;
 pub mod meteor_strike;
