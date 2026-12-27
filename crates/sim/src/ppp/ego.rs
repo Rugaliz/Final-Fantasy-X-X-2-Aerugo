@@ -680,7 +680,7 @@ impl Ctx<'_, '_, '_> {
 
     /// A node's children run (once a frame) without its own value: the base classes' run the library inlines
     /// for some operands.
-    fn children_only(&mut self, n: u32, frame: u8) {
+    pub(super) fn children_only(&mut self, n: u32, frame: u8) {
         let mut w = W { node: n, frame, ran: false };
         self.children_first(&mut w);
     }
@@ -993,6 +993,9 @@ impl Ctx<'_, '_, '_> {
             }
             Class::Shake => {
                 if self.children_first(w) {
+                    if self.eg.layout.magic == 513 {
+                        return super::ego_walk::fading_shake_run(self, n);
+                    }
                     super::ego_walk::shake_run(self, n);
                 }
             }
@@ -2580,6 +2583,7 @@ impl Effect {
             Dll::ThorsHammer => super::thors_hammer::stop(&mut c),
             Dll::AnimaSummon => super::anima_summon::stop(&mut c),
             Dll::StoneBody => super::stone_body::stop(&mut c),
+            _ if c.eg.layout.magic == 513 => super::camisade::stop(&mut c),
             _ => {}
         }
     }

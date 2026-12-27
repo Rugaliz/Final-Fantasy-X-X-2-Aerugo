@@ -158,6 +158,37 @@ pub fn shake_run(c: &mut Ctx, n: u32) {
     }
 }
 
+/// EgoShake's run in 0513 (10004510), its children run: the same, and all of it by a level (+0x34) that goes from +0x38 − +0x3c to
+/// +0x38 as its frames (+0x2c of +0x30) go; its flags at +0x40.
+pub fn fading_shake_run(c: &mut Ctx, n: u32) {
+    let flags = c.u8(n + 0x40);
+    if flags & 1 == 0 {
+        return;
+    }
+    let left = c.f32(n + 0x2c);
+    c.set_f32(n + 0x2c, left - 1.0);
+    let by = if left == 0.0 {
+        c.set_u8(n + 0x40, flags & !1);
+        if flags & 2 == 0 {
+            return;
+        }
+        c.unlink(n);
+        [0.0; 2]
+    } else {
+        let k = random_unit(c) - 0.99;
+        let by = [0x1c, 0x24].map(|at| {
+            let side = 1 - (random(c) & 2) as i32;
+            (c.f32(n + at + 4) * k + c.f32(n + at)) * side as f32
+        });
+        let level = c.f32(n + 0x38) - c.f32(n + 0x2c) / c.f32(n + 0x30) * c.f32(n + 0x3c);
+        c.set_f32(n + 0x34, level);
+        by.map(|v| level * v)
+    };
+    if let Some(api) = c.h.api.as_deref_mut() {
+        api.screen_offset(by[0].to_bits(), by[1].to_bits());
+    }
+}
+
 /// 100071c0: the middle of the targets the command chose (0xab0), about the parts' place.
 pub fn middle_of_targets(c: &Ctx) -> [f32; 4] {
     let f = c.eg.layout.file;

@@ -30,6 +30,7 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
         424 => Some((m0424::TASK, m0424::JOB)),
         146 => Some((super::holy::TASK, super::holy::JOB)),
         342 => Some((m0342::TASK, m0342::JOB)),
+        513 => Some((super::camisade::TASK, super::camisade::JOB)),
         317 => Some((m0317::TASK, m0317::JOB)),
         478 => Some((m0478::TASK, m0478::JOB)),
         _ => None,
@@ -45,6 +46,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
         (146, super::holy::JOB) => super::holy::job(c, task, d),
         (146, super::holy::COMES_JOB) => super::holy::job_comes(c, task, d),
         (342, m0342::JOB) => elemental_shift(c, task, d),
+        (513, job) => return super::camisade::job(c, job, task, d),
         (317, m0317::JOB) => cross_cleave(c, task, d),
         (478, m0478::JOB) => jecht_bomber(c, task, d),
         (478, m0478::BOUNCES_JOB) => bounces(c, task, d),
@@ -908,7 +910,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [146, 379, 173, 424, 317, 478, 342, 426] {
+        for magic in [146, 379, 173, 424, 317, 478, 342, 426, 513] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

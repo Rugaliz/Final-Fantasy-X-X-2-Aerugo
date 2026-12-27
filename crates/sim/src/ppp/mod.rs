@@ -21,6 +21,7 @@ pub mod blitz_ace;
 pub mod breath;
 pub mod bribe;
 pub mod camera_rig;
+mod camisade;
 pub mod charge;
 mod delta_attack;
 pub mod diamond_dust;
