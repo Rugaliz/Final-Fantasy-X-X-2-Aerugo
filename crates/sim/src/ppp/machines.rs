@@ -1,16 +1,18 @@
-//! Two machines' guns on the toolkit's frame ([`super::battle_magic`]). 0269 Gatling Gun: fire at the muzzles, empty cases
+//! Machines' guns on the toolkit's frame ([`super::battle_magic`]). 0269 Gatling Gun: fire at the muzzles, empty cases
 //! thrown out to bounce on the ground, a hit of a random target every few frames. 0380 Desperado: five shots as the gun swings
-//! round, each with a bullet that flies to where the gun points and bursts there; a target is hit as the gun passes it.
+//! round, each with a bullet that flies to where the gun points and bursts there; a target is hit as the gun passes it. 0270
+//! Mana Beam: the beam gathers and goes from target to target, sparks where it strikes, steam from under the machine.
 //!
-//! Decompiles: work/decomp/magic0269, magic0380.
+//! Decompiles: work/decomp/magic0269, magic0270, magic0380.
 
 use super::battle_magic::{Callback, Job, Toolkit, element_frame, element_point};
 use super::driver::{Effect, Host};
 use super::geneaux::motions;
 use super::monster_moves::{half_turned, toward};
-use super::overdrives::{MotionSeq, OverdriveState, Shake, turned, turned_by};
+use super::overdrives::{Fade, MotionSeq, OverdriveState, Shake, turned, turned_by};
 use super::sdk::{Frame, Task, TaskEnd};
 use super::sins_pull::BlurRamp;
+use super::timeline::{Script, SpritePool};
 use super::{ModelDraw, RenderCall, relocate};
 use crate::chr::elements::{IDENTITY, apply4, mul, rot_x, rot_y, rot_z};
 
@@ -29,6 +31,10 @@ pub enum MachineJob {
     Passes,
     StillSounds(usize),
     DesperadoEnd,
+    /// 0270: a cloud of steam, the sparks at a target (their number); its end.
+    Steam(usize),
+    Sparks(usize),
+    BeamEnd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +42,36 @@ pub enum MachineCall {
     /// 0380's fire at the muzzle, turned as the gun is; the screen shaken where a bullet strikes.
     Muzzle,
     Strikes,
+    /// 0270's parts turn with the machine.
+    Turns,
 }
+
+/// What Mana Beam's timeline does: steam for as many frames as its first register; a target (the first) struck, sparks there for
+/// as many frames as the second; the machine turned to a target (the first) in so many frames (the second), slowed (the third).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeamStep {
+    Steams,
+    Strikes,
+    Turns,
+}
+
+impl BeamStep {
+    pub fn of(f: u32) -> Option<BeamStep> {
+        match f {
+            0x1000_1b80 => Some(BeamStep::Steams),
+            0x1000_1bd0 => Some(BeamStep::Strikes),
+            0x1000_1c70 => Some(BeamStep::Turns),
+            _ => None,
+        }
+    }
+}
+
+/// 0270's timelines: for one target, for two far apart as the machine sees them and near each other, for three; what is near, in
+/// degrees; its sprites and what it makes of them.
+const BEAM_SCRIPTS: [u32; 4] = [0x1000_8024, 0x1000_8718, 0x1000_8798, 0x1000_8820];
+const NEAR_EACH_OTHER: i32 = 0x1a;
+const BEAM_SPRITES: usize = 0x200;
+const STEAM: usize = 6;
 
 /// 0269's frames before it fires, its hits, the frames it throws cases, how many there can be, the frames one lies there.
 const FIRES_AT: i32 = 0x55;
@@ -107,6 +142,9 @@ pub struct Machine {
     /// 0380's.
     bullets: Vec<Bullet>,
     passes: Vec<Pass>,
+    /// 0270's: the frames each cloud of steam goes on; each strike's target and the frames its sparks do.
+    steam: Vec<i32>,
+    sparks: Vec<(usize, i32)>,
 }
 
 fn wrapped(v: f32) -> f32 {
@@ -189,6 +227,15 @@ impl Effect {
                 if over { TaskEnd::Free } else { TaskEnd::Keep }
             }
             MachineJob::DesperadoEnd => self.desperado_end(t, &mut od, h, task),
+            MachineJob::Steam(n) => self.beam_steam(t, &mut od, &mut m.steam[n], h),
+            MachineJob::Sparks(n) => self.beam_sparks(t, &mut od, &mut m.sparks[n], h),
+            MachineJob::BeamEnd => {
+                // (Its timeline adds to these.)
+                od.machine = Some(m);
+                let end = self.beam_end(t, &mut od, h, task);
+                t.overdrive = Some(od);
+                return end;
+            }
         };
         od.machine = Some(m);
         t.overdrive = Some(od);
@@ -539,6 +586,10 @@ impl Effect {
                 }
                 f.parts[i].offset = self.gun_point(h, body, MUZZLE);
             }
+            MachineCall::Turns => {
+                let facing = h.api.as_deref().map_or(0.0, |a| a.chr_facing(f.targets.attacker_handle));
+                f.parts[i].turn[1] = turned(facing);
+            }
             MachineCall::Strikes => {
                 if let Some(b) = od.blurs.first_mut() {
                     (b.from, b.to, b.left, b.frames) = (0x50, 0, 0x10, 0x10);
@@ -571,6 +622,227 @@ impl Effect {
         if none && moved && other_moved {
             od.blurs.iter_mut().for_each(|b| b.flags &= !1);
             od.shakes.iter_mut().for_each(|s| s.flags &= !4);
+            task.count = 3;
+            task.job = Job::Ending;
+        }
+        TaskEnd::Keep
+    }
+}
+
+impl Effect {
+    /// 0270's (10001f40).
+    pub(super) fn beam_set_up(&mut self, t: &mut Toolkit, od: &mut OverdriveState, h: &mut Host) {
+        od.ended = false;
+        let Some(api) = h.api.as_deref_mut() else { return };
+        // 0x65c: the targets nearest the line between the sides first, their hits with them.
+        let sorted = api.target_sort_list(t.frame.targets.attacker, 0);
+        let targets = &mut t.frame.targets;
+        targets.hits = sorted.iter().map(|&s| api.damage_info(targets.attacker, s)).collect();
+        targets.slots = sorted;
+        let body = targets.attacker_handle;
+        let (at, ground) = (api.chr_position(body), api.chr_ground(body));
+        for (record, size, delay, y, ahead) in [
+            (0, 0x1000_7304, 0x10, at[1] - 28.0, -32.0),
+            (1, 0x1000_7308, 0x7a, at[1] - 23.0, -30.0),
+            (2, 0x1000_7318, 0x10, ground - 0.1, -30.0),
+        ] {
+            let i = self.file_part(&mut t.frame, h, record, size, delay, None);
+            let sounds = (record == 0).then(|| self.file_sounds(&mut t.frame, 0x1000_8074));
+            let p = &mut t.frame.parts[i];
+            p.offset = [at[0], y, at[2], 1.0];
+            p.origin[2] = ahead;
+            p.each_frame = Some(Callback::Machine(MachineCall::Turns));
+            p.sounds = sounds;
+        }
+        od.fades.push(Fade {
+            from: [0xff, 0xff, 0xff, 0x80],
+            to: [0; 4],
+            delay: 0x79,
+            left: 0x10,
+            frames: 0x10,
+            hold: 0,
+            blend: 0x48,
+        });
+        t.frame.tasks.add(0, Job::Fade(od.fades.len() - 1));
+        self.add_light(t, 1.0, 0.5, 0x20, 0x20);
+        self.add_light(t, 0.5, 1.0, 0x10, 0xdc);
+        let (attacker, first) = (t.frame.targets.attacker, t.frame.targets.slots.first().copied());
+        if let Some(api) = h.api.as_deref_mut() {
+            api.display_set(4);
+            api.turn(attacker, 2, 0, first.unwrap_or(0xff), 2, 0xc);
+        }
+        od.motions = motions(t, 0x1000_8054);
+        od.script = Script { pc: self.beam_script(t, h), ..Script::default() };
+        od.machine = Some(Box::default());
+        t.frame.tasks.add(1, Job::SpriteParams);
+        od.sprites = Some(SpritePool::with_size(BEAM_SPRITES));
+        t.frame.tasks.add(0, Job::Sprites);
+        t.frame.tasks.add(2, Job::Machine(MachineJob::BeamEnd));
+    }
+
+    /// 10001cc0: the timeline for its targets.
+    fn beam_script(&self, t: &Toolkit, h: &Host) -> u32 {
+        let targets = &t.frame.targets;
+        match targets.slots.len() {
+            1 => BEAM_SCRIPTS[0],
+            2 => {
+                let Some(api) = h.api.as_deref() else { return BEAM_SCRIPTS[1] };
+                let at = api.chr_position(targets.attacker_handle);
+                let way = |k: i32| {
+                    let there = api.chr_position(targets.handle(k));
+                    toward(there[0] - at[0], there[2] - at[2]) * 180.0 / std::f32::consts::PI
+                };
+                let apart = ((way(1) - way(0)) as i32).abs();
+                let apart = if 0xb4 < apart { 0x168 - apart } else { apart };
+                BEAM_SCRIPTS[if apart < NEAR_EACH_OTHER { 2 } else { 1 }]
+            }
+            3 => BEAM_SCRIPTS[3],
+            n => {
+                log::error!("GAP: effect {}: no timeline of its own for {n} targets", self.magic);
+                BEAM_SCRIPTS[0]
+            }
+        }
+    }
+
+    /// The timeline's calls: 10001b80, 10001bd0, 10001c70.
+    pub(super) fn beam_step(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        step: BeamStep,
+    ) {
+        let [a, b, c, ..] = od.script.registers.map(|v| v as i32);
+        let targets = &t.frame.targets;
+        let slot = targets.slots.get(a as usize).copied().unwrap_or(0xff);
+        let Some(m) = od.machine.as_mut() else { return };
+        match step {
+            BeamStep::Steams => {
+                m.steam.push(a);
+                t.frame.tasks.add(0, Job::Machine(MachineJob::Steam(m.steam.len() - 1)));
+            }
+            BeamStep::Strikes => {
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.set_damage_all(targets.attacker, i32::from(slot), 0);
+                }
+                m.sparks.push((a as usize, b));
+                t.frame.tasks.add(0, Job::Machine(MachineJob::Sparks(m.sparks.len() - 1)));
+            }
+            BeamStep::Turns => {
+                if let Some(api) = h.api.as_deref_mut() {
+                    api.turn(targets.attacker, 2, 0, slot, b, c);
+                }
+            }
+        }
+    }
+
+    /// 100018a0: a frame of steam: six clouds round the machine's feet.
+    fn beam_steam(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        left: &mut i32,
+        h: &mut Host,
+    ) -> TaskEnd {
+        *left -= 1;
+        if *left < 1 {
+            return TaskEnd::Free;
+        }
+        let body = t.frame.targets.attacker_handle;
+        let (at, ground) =
+            h.api.as_deref().map_or(([0.0; 3], 0.0), |a| (a.chr_position(body), a.chr_ground(body)));
+        let shape = relocate::oef2_get(&self.space, self.layout.oef2, 9, 0);
+        for _ in 0..STEAM {
+            let Some((pool, i)) = od.sprites.as_mut().and_then(|p| p.take().map(|i| (p, i))) else { break };
+            let round = self.reel_random(h, std::f32::consts::TAU);
+            let far = self.reel_random(h, 10.0) + 20.0;
+            let out = turned_by(round, [0.0, 0.0, far, 1.0]);
+            let s = &mut pool.sprites[i];
+            s.shape = shape;
+            s.animating = true;
+            s.frame = -1;
+            s.frame_time = 0x200;
+            s.position = [at[0] + out[0], ground - 1.0 + out[1], at[2] + out[2], 1.0];
+            s.velocity = [0.0; 3];
+            s.acceleration = [0.0; 3];
+            s.angle = self.reel_random(h, std::f32::consts::TAU);
+            s.life = -1;
+            s.fade_frames = 0;
+            s.colour_to[3] = 0x10;
+            s.scale = (self.reel_unit(h, 0.5) + 1.0) * 0.3;
+        }
+        TaskEnd::Keep
+    }
+
+    /// 10001460: a spark a frame about the target's middle, blown on the way the beam goes.
+    fn beam_sparks(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        (target, left): &mut (usize, i32),
+        h: &mut Host,
+    ) -> TaskEnd {
+        *left -= 1;
+        if *left < 1 {
+            return TaskEnd::Free;
+        }
+        let body = t.frame.targets.handle(*target as i32);
+        let Some(api) = h.api.as_deref() else { return TaskEnd::Keep };
+        let at = api.chr_position(body);
+        let middle = api.chr_point(body, 6)[1];
+        let facing = turned(api.chr_facing(t.frame.targets.attacker_handle));
+        let before = turned_by(facing, [0.0, 0.0, 2.0, 1.0]);
+        let blown = turned_by(facing, [0.0, 0.0, -0.2, 1.0]);
+        let shape = relocate::oef2_get(&self.space, self.layout.oef2, 9, 1);
+        let Some((pool, i)) = od.sprites.as_mut().and_then(|p| p.take().map(|i| (p, i))) else {
+            return TaskEnd::Keep;
+        };
+        let place = [
+            at[0] + before[0] + self.reel_random(h, 3.0),
+            middle + before[1] + self.reel_random(h, 6.0),
+            at[2] + before[2] + self.reel_random(h, 3.0),
+            1.0,
+        ];
+        let velocity = [
+            (self.reel_unit(h, 0.5) + 1.0) * blown[0],
+            self.reel_random(h, 0.1),
+            (self.reel_unit(h, 0.5) + 1.0) * blown[2],
+        ];
+        let s = &mut pool.sprites[i];
+        s.shape = shape;
+        s.animating = true;
+        s.frame = -1;
+        s.frame_time = 0x200;
+        s.position = place;
+        s.velocity = velocity;
+        s.acceleration = [0.0; 3];
+        s.angle = self.reel_random(h, std::f32::consts::TAU);
+        s.life = -1;
+        s.fade_frames = 0;
+        s.scale = (self.reel_unit(h, 1.0) + 1.0) * 0.12;
+        TaskEnd::Keep
+    }
+
+    /// 10001410: its motions, its timeline and the parts over, the sprites go (10004140).
+    fn beam_end(
+        &mut self,
+        t: &mut Toolkit,
+        od: &mut OverdriveState,
+        h: &mut Host,
+        task: &mut Task<Job>,
+    ) -> TaskEnd {
+        let moved = self.step_motions(t, od, h);
+        let told = self.step_overdrive_script(t, od, h);
+        let mut frame = std::mem::take(&mut t.frame);
+        let none = self.update_sdk_parts(&mut frame, h, |e, f, h, i, c| match c {
+            Callback::Machine(call) => e.machine_call(od, f, h, i, call),
+            _ => e.toolkit_callback(f, h, i, c),
+        });
+        t.frame = frame;
+        if none && moved && told {
+            if let Some(pool) = od.sprites.as_ref() {
+                self.release_sprite_pool(pool);
+            }
             task.count = 3;
             task.job = Job::Ending;
         }
@@ -625,12 +897,13 @@ mod tests {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
         for (magic, sizes) in [
             (269, vec![(0x1000_61d4, 0.07), (0x1000_61d8, 0.12), (0x1000_61dc, 0.15), (0x1000_61e0, 0.2)]),
+            (270, vec![(0x1000_7304, 0.192), (0x1000_7308, 0.216), (0x1000_7318, 1.08)]),
             (380, vec![(0x1000_6294, 0.05), (0x1000_6298, 0.08), (0x1000_629c, 0.1), (0x1000_62c4, BULLET)]),
         ] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
-            for n in 0..4 {
+            for n in 0..if magic == 270 { 3 } else { 4 } {
                 assert_ne!(e.space.u32(e.space.u32(e.group + 0x10) + n * 4), 0, "{magic}: record {n}");
             }
             for (at, size) in sizes {

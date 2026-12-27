@@ -193,6 +193,7 @@ pub enum Overdrive {
     /// 0269 and 0380 ([`super::machines`]).
     Gatling,
     Desperado,
+    ManaBeam,
     /// 0171 Breath ([`super::breath`]).
     Breath,
 }
@@ -222,6 +223,7 @@ pub enum Handler {
     Diamond(super::diamond_dust::DiamondStep),
     /// 0431's.
     Kozuka(super::kozuka::KozukaStep),
+    Beam(super::machines::BeamStep),
     /// 0432's.
     Wakizashi(super::wakizashi::WakizashiStep),
     /// Zanmato's.
@@ -519,6 +521,7 @@ impl Overdrive {
             (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
             (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
             (Overdrive::ShellEnd, f) => ShellEnd(super::shell_end::ShellStep::of(f)?),
+            (Overdrive::ManaBeam, f) => Beam(super::machines::BeamStep::of(f)?),
             (Overdrive::Kozuka, f) => Kozuka(super::kozuka::KozukaStep::of(f)?),
             (Overdrive::Wakizashi, f) => Wakizashi(super::wakizashi::WakizashiStep::of(f)?),
             (Overdrive::Zanmato, f) => Zanmato(super::zanmato::ZanmatoStep::of(f)?),
@@ -1946,6 +1949,10 @@ pub fn layout(
             Overdrive::Gatling,
             Layout { oef2: 0x1000_7a60, table: 0x1000_70a8, work: 0x1008_5710, work_size: 0x4_0000 },
         ),
+        270 => plain(
+            Overdrive::ManaBeam,
+            Layout { oef2: 0x1000_9000, table: 0x1000_80d8, work: 0x100f_43f0, work_size: 0x4_0000 },
+        ),
         380 => plain(
             Overdrive::Desperado,
             Layout { oef2: 0x1000_7b20, table: 0x1000_70d0, work: 0x1009_4e60, work_size: 0x4_0000 },
@@ -2965,6 +2972,7 @@ impl Effect {
             Overdrive::Bulldoze => Some(Effect::bulldoze_set_up as _),
             Overdrive::Gatling => Some(Effect::gatling_set_up as _),
             Overdrive::Desperado => Some(Effect::desperado_set_up as _),
+            Overdrive::ManaBeam => Some(Effect::beam_set_up as _),
             Overdrive::Voodoo => Some(Effect::voodoo_set_up as _),
             Overdrive::FoeMove | Overdrive::SonicTail => Some(Effect::foe_move_set_up as _),
             Overdrive::Breath => Some(Effect::breath_set_up as _),
@@ -3310,6 +3318,7 @@ impl Effect {
             | Overdrive::Voodoo
             | Overdrive::Gatling
             | Overdrive::Desperado
+            | Overdrive::ManaBeam
             | Overdrive::SonicTail
             | Overdrive::StoneBreath
             | Overdrive::MeteorStrike
@@ -4480,6 +4489,7 @@ impl Effect {
             Handler::Graviton(s) => self.graviton_step(t, od, h, s),
             Handler::Diamond(s) => self.diamond_step(t, od, h, s),
             Handler::Kozuka(s) => self.kozuka_step(t, od, h, s),
+            Handler::Beam(s) => self.beam_step(t, od, h, s),
             Handler::Wakizashi(s) => self.wakizashi_step(t, od, h, s),
             Handler::Zanmato(s) => self.zanmato_step(t, od, h, s),
             Handler::VanishFlash => self.vanish_flash(t, od),
