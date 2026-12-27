@@ -7,9 +7,11 @@ use aerugo_formats::script::{Script, VarType};
 
 use crate::memory::{Memory, Place};
 
-/// Most instructions one worker may run in one frame before it is stopped as stuck. The original interpreter
-/// (8641e0) has no such count: a worker runs until it yields. This only catches a loop that never yields, set far
-/// above real frames (bltz0201's blitzball AI runs past 0x10000 in one frame).
+/// The instructions of one turn (8641e0): a worker that has not yielded by then goes on in the next frame, once its
+/// stack is empty.
+const TURN_LIMIT: u32 = 0x1_0000;
+
+/// A turn that never empties its stack (the original would stand still): stopped here.
 const RUN_LIMIT: u32 = 0x100_0000;
 const STACK_SLOTS: usize = 19;
 /// Level the setup entry runs at.
@@ -1007,6 +1009,9 @@ impl Vm {
             if count > self.run_limit {
                 self.fault(w, Fault::RunLimit);
                 return;
+            }
+            if count > TURN_LIMIT {
+                run = false;
             }
             if !run && self.workers[w].stack.is_empty() {
                 return;

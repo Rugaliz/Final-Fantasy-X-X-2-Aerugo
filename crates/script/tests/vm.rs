@@ -96,6 +96,41 @@ fn branches_loop_until_done() {
 }
 
 #[test]
+fn a_long_turn_goes_on_in_the_next_frame() {
+    // Counts to 20000, eight instructions a round: 160003 in all, 65536 a frame.
+    let w = WorkerSrc {
+        entries: vec![vec![
+            imm(0),
+            Op(POPV, Some(0)),
+            Op(PUSHV, Some(0)), // L0
+            imm(1),
+            op(0x14),
+            Op(POPV, Some(0)),
+            Op(PUSHV, Some(0)),
+            imm(20000),
+            op(0x0B),
+            Op(0x56, Some(0)),
+            op(END),
+        ]],
+        labels: vec![(0, 2)],
+        vars: vec![var_i32(0, 0)],
+        kind: 1,
+        ..Default::default()
+    };
+    let mut m = vm(&[w]);
+    let mut n = Natives::<()>::new(Game::Ffx);
+    let counts: Vec<i32> = (0..3)
+        .map(|_| {
+            m.frame(&mut n.host(&mut ()));
+            global(&m, 0)
+        })
+        .collect();
+    assert!((8191..=8192).contains(&counts[0]) && (16382..=16384).contains(&counts[1]), "{counts:?}");
+    assert_eq!(counts[2], 20000);
+    assert!(m.faults.is_empty(), "{:?}", m.faults);
+}
+
+#[test]
 fn frame_wait_spans_frames() {
     // wait(3), then set a flag.
     let w = WorkerSrc {
