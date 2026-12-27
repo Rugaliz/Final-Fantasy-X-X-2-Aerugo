@@ -249,6 +249,9 @@ impl EffectApi for BattleEngine<'_> {
     fn display_set(&mut self, bits: u32) {
         self.st.map_display |= bits;
     }
+    fn hide_map_effects(&mut self, id: i32) {
+        super::map_fx::set_flag_10(self.st, id, true);
+    }
     fn fog_limit(&self) -> f32 {
         self.st.globals.hd_scene.fog.limit
     }

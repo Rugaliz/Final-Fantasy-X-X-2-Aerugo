@@ -1184,6 +1184,10 @@ pub trait EffectApi: std::fmt::Debug {
         outside_battle("chr_effect_level");
         Default::default()
     }
+    /// 0x9ac pppFpIDdispOff: the map's effects of this id are not drawn.
+    fn hide_map_effects(&mut self, id: i32) {
+        outside_battle("hide_map_effects");
+    }
     fn set_chr_effect_level(&mut self, handle: u32, level: u32) {
         outside_battle("set_chr_effect_level");
     }

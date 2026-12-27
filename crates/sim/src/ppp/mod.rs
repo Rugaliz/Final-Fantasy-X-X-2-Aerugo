@@ -73,6 +73,8 @@ pub mod lunge;
 mod machines;
 mod magus_summon;
 mod mega_death;
+pub mod metamorphosis;
+pub mod metamorphosis_first;
 mod meteor;
 pub mod meteor_strike;
 pub mod mind_blast;
@@ -1057,6 +1059,8 @@ pub enum RenderCall {
     Threads(Box<ThreadsDraw>),
     /// A broken body's pieces.
     Pieces(Box<crate::et::pieces::PiecesDraw>),
+    /// A model's loose triangles (0348's).
+    Triangles(Box<metamorphosis_first::TrianglesDraw>),
     /// The sheen on a blade.
     Sheen(Box<SheenDraw>),
     /// A weapon's trail.

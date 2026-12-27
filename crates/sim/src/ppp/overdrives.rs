@@ -156,6 +156,9 @@ pub enum Overdrive {
     /// Event effects ([`super::event_toolkit`]).
     Vanish,
     ShellEnd,
+    /// 0350 ([`super::metamorphosis`]) and 0348 ([`super::metamorphosis_first`]).
+    Metamorphosis,
+    MetamorphosisFirst,
     /// 0431, Yojimbo's Kozuka ([`super::kozuka`]).
     Kozuka,
     /// 0432, his Wakizashi ([`super::wakizashi`]).
@@ -223,6 +226,10 @@ pub enum Handler {
     VanishBurst,
     /// 0353's.
     ShellEnd(super::shell_end::ShellStep),
+    /// 0350's.
+    Metamorphosis(super::metamorphosis::MetaStep),
+    /// 0348's.
+    MetamorphosisFirst(super::metamorphosis_first::FirstStep),
     /// 0473's.
     Graviton(super::giga_graviton::GravitonStep),
     Diamond(super::diamond_dust::DiamondStep),
@@ -528,6 +535,10 @@ impl Overdrive {
             (Overdrive::FlintSparks, 0x1000_14d0) => FirePart,
             (Overdrive::FlintSparks, 0x1000_18e0) => SparkWatch,
             (Overdrive::ShellEnd, f) => ShellEnd(super::shell_end::ShellStep::of(f)?),
+            (Overdrive::Metamorphosis, f) => Metamorphosis(super::metamorphosis::MetaStep::of(f)?),
+            (Overdrive::MetamorphosisFirst, f) => {
+                MetamorphosisFirst(super::metamorphosis_first::FirstStep::of(f)?)
+            }
             (Overdrive::ManaBeam, f) => Beam(super::machines::BeamStep::of(f)?),
             (Overdrive::MindBlast, f) => Mind(super::mind_blast::MindStep::of(f)?),
             (Overdrive::Hellbiter, f) => Hellbiter(super::hellbiter::BiteStep::of(349, f)?),
@@ -1971,6 +1982,14 @@ pub fn layout(
             Overdrive::MindBlast,
             Layout { oef2: 0x1000_9100, table: 0x1000_81b8, work: 0x1009_2510, work_size: 0x4_0000 },
         ),
+        350 => plain(
+            Overdrive::Metamorphosis,
+            Layout { oef2: 0x1000_a2a0, table: 0x1000_91c8, work: 0x100c_d010, work_size: 0x4_0000 },
+        ),
+        348 => plain(
+            Overdrive::MetamorphosisFirst,
+            Layout { oef2: 0x1000_a260, table: 0x1000_91c8, work: 0x100c_fde0, work_size: 0x4_0000 },
+        ),
         270 => plain(
             Overdrive::ManaBeam,
             Layout { oef2: 0x1000_9000, table: 0x1000_80d8, work: 0x100f_43f0, work_size: 0x4_0000 },
@@ -2231,6 +2250,10 @@ pub struct OverdriveState {
     pub photon_wings: Option<Box<super::photon_wings::PhotonWings>>,
     /// 0353's.
     pub shell: Option<super::shell_end::Shell>,
+    /// 0350's.
+    pub metamorphosis: Option<super::metamorphosis::Metamorphosis>,
+    /// 0348's.
+    pub metamorphosis_first: Option<Box<super::metamorphosis_first::MetamorphosisFirst>>,
     /// 0431's.
     pub kozuka: Option<Box<super::kozuka::Kozuka>>,
     /// 0269's and 0380's.
@@ -2767,6 +2790,8 @@ impl OverdriveState {
             karma: None,
             photon_wings: None,
             shell: None,
+            metamorphosis: None,
+            metamorphosis_first: None,
             graviton: None,
             diamond: None,
             kozuka: None,
@@ -2980,6 +3005,8 @@ impl Effect {
             Overdrive::Spray => Some(Effect::spray_set_up as _),
             Overdrive::Vanish => Some(Effect::vanish_set_up as _),
             Overdrive::ShellEnd => Some(Effect::shell_set_up as _),
+            Overdrive::Metamorphosis => Some(Effect::metamorphosis_set_up as _),
+            Overdrive::MetamorphosisFirst => Some(Effect::metamorphosis_first_set_up as _),
             Overdrive::GigaGraviton => Some(Effect::graviton_set_up as _),
             Overdrive::HeavenlyStrike => Some(Effect::heavenly_strike_set_up as _),
             Overdrive::DiamondDust | Overdrive::DiamondShort => Some(Effect::diamond_set_up as _),
@@ -3324,6 +3351,8 @@ impl Effect {
             | Overdrive::Spray
             | Overdrive::Vanish
             | Overdrive::ShellEnd
+            | Overdrive::Metamorphosis
+            | Overdrive::MetamorphosisFirst
             | Overdrive::GigaGraviton
             | Overdrive::HeavenlyStrike
             | Overdrive::DiamondDust
@@ -4519,6 +4548,8 @@ impl Effect {
         match handler {
             Handler::Pull(s) => self.sins_pull_step(t, od, h, s),
             Handler::ShellEnd(s) => self.shell_step(t, od, h, s),
+            Handler::Metamorphosis(s) => self.metamorphosis_step(t, od, h, s),
+            Handler::MetamorphosisFirst(s) => self.metamorphosis_first_step(t, od, h, s),
             Handler::Graviton(s) => self.graviton_step(t, od, h, s),
             Handler::Diamond(s) => self.diamond_step(t, od, h, s),
             Handler::Kozuka(s) => self.kozuka_step(t, od, h, s),

@@ -2485,6 +2485,47 @@ pub fn pieces(d: &crate::et::pieces::PiecesDraw) -> Mesh {
     }
 }
 
+/// A model's loose triangles (0348's 100058e0): their places as the camera sees them, the world the inverse view times the
+/// model's matrix (so the matrix twice, as the original has it); none while the lookup has not all their textures.
+pub fn triangles(
+    d: &super::metamorphosis_first::TrianglesDraw,
+    s: &Scene,
+    lookup: &super::textures::Lookup,
+) -> Option<Mesh> {
+    let mut segments = Vec::with_capacity(d.packets.len());
+    for p in &d.packets {
+        let Some(file) = lookup.file_of(p.texture, s.map_part) else {
+            log::error!("GAP: effect {}: no texture for its loose triangles", s.magic);
+            return None;
+        };
+        segments.push(Segment {
+            positions: p.positions.clone(),
+            normals: vec![[0.0; 3]; p.positions.len()],
+            colours: p.colours.clone(),
+            uvs: p.uvs.clone(),
+            indices: p.indices.clone(),
+            texture: Some(p.texture),
+            file: Some(file),
+            wraps: true,
+            ..Segment::default()
+        });
+    }
+    let mut world = crate::chr::elements::mul(&s.inverse_view, &d.model);
+    for (k, v) in [(3, 0.0), (7, 0.0), (11, 0.0), (15, 1.0)] {
+        world[k] = v;
+    }
+    Some(Mesh {
+        ref_index: 0,
+        object: 0,
+        properties: blend_properties(0x48),
+        world,
+        depth: Depth::At(0.0),
+        segments,
+        motion: Motion::Vertices,
+        ..Flash { rgba: [0.0; 4], blend: 0 }.mesh(false)
+    })
+}
+
 /// An octagon distortion's geometry (pppKeShpDtt's draw): its middle and its eight corners at one depth, each
 /// showing the frame's copy from where it is, moved by the shift and, around the middle, by the shift's depth;
 /// nothing while the middle is off the remaster's frame.

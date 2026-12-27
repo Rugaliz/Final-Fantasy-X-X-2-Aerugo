@@ -319,24 +319,40 @@ impl Effect {
             hf.scroll += 1.0;
         }
         let (scroll, out) = (hf.scroll, hf.out_left < 1);
-        let words = relocate::oef2_get(&self.space, self.layout.oef2, 2, LIGHT_TEXTURE);
+        let alpha = alpha as f32 * 0.007_812_5;
+        let tiny = f32::from_bits(0x37fb_a882);
+        self.body_in_light(
+            t,
+            h,
+            LIGHT_TEXTURE,
+            super::SpecularParameters::still(
+                rot_y(&IDENTITY, std::f32::consts::FRAC_PI_2),
+                [alpha, 1.0, 1.0, alpha],
+                [scroll, 0.0, tiny, tiny],
+            ),
+        );
+        if out { TaskEnd::Free } else { TaskEnd::Keep }
+    }
+
+    /// 0xe24: the attacker's body drawn once more in the light of the file's texture `texture` (kind 2).
+    pub(super) fn body_in_light(
+        &mut self,
+        t: &Toolkit,
+        h: &Host,
+        texture: u32,
+        parameters: super::SpecularParameters,
+    ) {
+        let words = relocate::oef2_get(&self.space, self.layout.oef2, 2, texture);
         let handle = t.frame.targets.attacker_handle;
         if let Some(body) = h.api.as_deref().and_then(|api| api.body_key(handle)) {
-            let alpha = alpha as f32 * 0.007_812_5;
-            let tiny = f32::from_bits(0x37fb_a882);
             self.render.push(super::RenderCall::Specular(Box::new(super::SpecularDraw {
                 last: false,
                 body,
                 mode: 4,
                 texture: super::vfx::Texture::from_words(self.space.u32(words), self.space.u32(words + 4)),
-                parameters: super::SpecularParameters::still(
-                    rot_y(&IDENTITY, std::f32::consts::FRAC_PI_2),
-                    [alpha, 1.0, 1.0, alpha],
-                    [scroll, 0.0, tiny, tiny],
-                ),
+                parameters,
             })));
         }
-        if out { TaskEnd::Free } else { TaskEnd::Keep }
     }
 
     /// The body's colours (0x570): its saturation and value down over 80 frames.

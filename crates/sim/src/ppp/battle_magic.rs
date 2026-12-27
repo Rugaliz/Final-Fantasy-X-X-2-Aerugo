@@ -471,6 +471,10 @@ pub enum Job {
     DiamondShards,
     /// 0353's.
     Shell(super::shell_end::ShellJob),
+    /// 0350's.
+    Metamorphosis(super::metamorphosis::MetaJob),
+    /// 0348's.
+    MetamorphosisFirst(super::metamorphosis_first::FirstJob),
     VanishMotes,
     VanishEnd,
     PairEnd,
@@ -1494,6 +1498,8 @@ impl Effect {
                 Job::SprayDrops => e.spray_drops(t, h),
                 Job::Turning => e.turning_step(t, h),
                 Job::Shell(j) => e.shell_job(t, h, task, j),
+                Job::Metamorphosis(j) => e.metamorphosis_job(t, h, j),
+                Job::MetamorphosisFirst(j) => e.metamorphosis_first_job(t, h, j),
                 Job::Graviton(j) => e.graviton_job(t, h, task, j),
                 Job::DiamondScene => e.diamond_scene(t, h),
                 Job::DiamondParts => e.diamond_parts(t, h),

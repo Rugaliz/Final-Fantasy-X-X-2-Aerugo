@@ -315,6 +315,10 @@ impl ShapeEntries {
                 vfx.push(crate::ppp::vfx::pieces(d));
                 return;
             }
+            RenderCall::Triangles(d) => {
+                vfx.extend(crate::ppp::vfx::triangles(d, scene, textures));
+                return;
+            }
             RenderCall::Threads(d) => {
                 if let Some(entry) = self.threads.get(&(d.object, d.ref_index)) {
                     vfx.extend(threads(d, entry, scene));
