@@ -398,8 +398,8 @@ pub struct Battle {
     pub records: Records,
     /// The party as the battle starts (three front-line slots, then the four after them; 0xff none).
     pub front_line: [u8; 7],
-    /// The save's reserve order as the battle copied it (save +0x3d5b, 20 bytes).
-    pub reserve_order: [u8; 20],
+    /// The save's reserve order as the battle copied it (save +0x3d5b, 17 bytes).
+    pub reserve_order: [u8; 0x11],
     /// Who strikes first (MsGetFirstAttack): 0 neither, 1 the party, 2 the monsters.
     pub first_attack: u8,
     /// The area's id (the area entry's first word).

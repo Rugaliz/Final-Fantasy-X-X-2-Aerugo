@@ -20,7 +20,7 @@ use crate::field::rng_streams::RngStreams;
 pub(crate) mod save {
     /// The party's slots: three in the front line, then the rest (save +0x3d58).
     pub const PARTY: usize = 0x3d58;
-    /// The reserve order the battle copies (save +0x3d5b, 20 bytes).
+    /// The reserve order the battle copies (save +0x3d5b, 17 bytes; the shared commands follow at once).
     pub const RESERVE_ORDER: usize = 0x3d5b;
     /// The commands everyone shares (sixteen words).
     pub const SHARED_COMMANDS: usize = 0x3d6c;
@@ -95,7 +95,7 @@ pub fn start(
         monster_files: Vec::new(),
         records: Records::default(),
         front_line: [0xff; 7],
-        reserve_order: [0; 20],
+        reserve_order: [0; 0x11],
         first_attack: 0,
         area_id: 0,
         worker_slots: Vec::new(),
@@ -249,7 +249,7 @@ fn set_records(b: &mut Battle, tables: &BattleTables, save: &mut [u8]) {
         b.front_line[i] = who;
     }
     b.front_line[3..].fill(0xff);
-    b.reserve_order.copy_from_slice(&save[save::RESERVE_ORDER..save::RESERVE_ORDER + 20]);
+    b.reserve_order.copy_from_slice(&save[save::RESERVE_ORDER..save::RESERVE_ORDER + 0x11]);
     for slot in 0..r::PARTY_SLOTS {
         let joined = save_joined(save, slot);
         let rec = b.records.get_mut(slot);

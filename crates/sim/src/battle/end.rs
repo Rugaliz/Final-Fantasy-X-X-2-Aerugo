@@ -283,8 +283,14 @@ fn write_back(b: &mut Battle, save: &mut [u8]) {
         save.set_u8(base + 0x39, rec.u8_at(r::OVERDRIVE));
         save.set_u8(base + 0x3a, rec.u8_at(r::OVERDRIVE_MAX));
     }
-    save[save::PARTY..save::PARTY + 3].copy_from_slice(&b.front_line[..3]);
-    save[save::PARTY + 3..save::PARTY + 3 + 20].copy_from_slice(&b.reserve_order);
+    write_order(save, &b.front_line, &b.reserve_order);
+}
+
+/// 786930 / 7860b0: the party order, three and seventeen bytes; the commands everyone shares follow at once (a Ronso
+/// Rage or a Swordplay move learned in this very battle is among the first).
+fn write_order(save: &mut [u8], front: &[u8; 7], reserve: &[u8; 0x11]) {
+    save[save::PARTY..save::PARTY + 3].copy_from_slice(&front[..3]);
+    save[save::PARTY + 3..save::PARTY + 3 + 0x11].copy_from_slice(reserve);
 }
 
 /// chr_ap_to_next (784e90): the AP a character's next sphere level needs, by its levels (save record +0x3c and
@@ -345,4 +351,24 @@ pub fn earned(b: &Battle) -> crate::results::Earned {
         raw[..raw.iter().position(|&c| c == 0).unwrap_or(raw.len())].to_vec()
     };
     crate::results::Earned { spoils: b.spoils.clone(), names: (0..8).map(name).collect() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_battle_taught_stays() {
+        let mut save = vec![0u8; crate::save::FFX_IMAGE_SIZE];
+        let reserve: [u8; 0x11] = save[save::PARTY + 3..save::PARTY + 3 + 0x11].try_into().unwrap();
+        // Seed Cannon by Lancet, a Swordplay move, a reel.
+        for (chr, command) in [(3, 0x306a), (0, 0x3061), (4, 0x3075)] {
+            crate::stats::set_command(&mut save, chr, command, true);
+        }
+        write_order(&mut save, &[3, 0, 4, 5, 1, 0xff, 0xff], &reserve);
+        for (chr, command) in [(3, 0x306a), (0, 0x3061), (4, 0x3075)] {
+            assert!(crate::stats::has_command(&save, chr, command), "{command:#x}");
+        }
+        assert_eq!(save[save::PARTY..save::PARTY + 3], [3, 0, 4]);
+    }
 }

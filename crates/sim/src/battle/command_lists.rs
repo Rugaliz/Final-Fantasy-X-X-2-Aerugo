@@ -160,7 +160,7 @@ pub fn switch_list(b: &Battle) -> Vec<u8> {
     };
     let summoner = b.globals.summoner;
     let mut list = Vec::new();
-    for (i, &who) in b.reserve_order.iter().take(0x11).enumerate() {
+    for (i, &who) in b.reserve_order.iter().enumerate() {
         // The original compares the summoner with the index into the order here, with the slot below.
         if who != 0xff && standing(usize::from(who)) && usize::from(summoner) != i {
             list.push(who);
