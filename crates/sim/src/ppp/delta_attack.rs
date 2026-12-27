@@ -1,11 +1,13 @@
-//! Delta Attack, the Magus Sisters' together (0515 and its short form 0611): Cindy gathers the sky, the three rise circling
+//! Delta Attack, the Magus Sisters' together (0515 and its short form 0611; 0667 and 0668, which some bosses' scripts put in their
+//! place): Cindy gathers the sky, the three rise circling
 //! the targets into the clouds, weave through each other, Sandy flies ahead and calls down three falling lights; high above,
 //! lightning joins the three into a triangle that closes to one point; its beam comes down on the targets again and again;
 //! the sisters land and bow. The short form has only the beam and what follows it.
 //!
 //! Each file is one program of its own (10004ce0): a stage and a clock for each, the bodies moved by matrices of the
 //! effect's, eighteen parts, a camera with a list of shots for every stage, and three pools it draws itself: sparks, the
-//! images the falling lights leave behind, and bolts. Decompiles: work/decomp/magic0515 and magic0611.
+//! images the falling lights leave behind, and bolts. The bosses' files are the same program without its special battlefields;
+//! the targets become smaller in the ring. Decompiles: work/decomp/magic0515, magic0611, magic0667, magic0668.
 
 use super::bit_parts::place_frame;
 use super::camera_rig::{CameraRig, SHOT};
@@ -50,6 +52,8 @@ pub(super) struct DeltaFile {
     /// Which sound the bows have.
     bow_sound: u32,
     short: bool,
+    /// Against the bosses.
+    boss: bool,
 }
 
 const WHOLE: DeltaFile = DeltaFile {
@@ -81,6 +85,7 @@ const WHOLE: DeltaFile = DeltaFile {
     bowing: 0x1034_3b58,
     bow_sound: 8,
     short: false,
+    boss: false,
 };
 const SHORT: DeltaFile = DeltaFile {
     group: 0x1016_e020,
@@ -112,7 +117,34 @@ const SHORT: DeltaFile = DeltaFile {
     bowing: 0x1023_90f8,
     bow_sound: 10,
     short: true,
+    boss: false,
 };
+/// (Its shots of the targets struck: one list, wherever it is.)
+const BOSS_WHOLE: DeltaFile = DeltaFile {
+    group: 0x1016_e020,
+    sparks: [0x1016_d200, 0x1000_c020, 0x1008_7290],
+    bolt: 0x1023_7f10,
+    light: 0x1016_dfc0,
+    beam: 0x1016_dc50,
+    colours: 0x1023_8f48,
+    fades: 0x1023_83a4,
+    bursts: 0x1023_8440,
+    ways: [0x1023_7f80, 0x1023_8e58, 0x1023_80c0],
+    opening: 0x1023_8d60,
+    circling: 0x1023_81c0,
+    climbing: 0x1023_9070,
+    weaving: 0x1023_83b0,
+    leading: 0x1023_82e0,
+    falling: 0x1023_8168,
+    joining: 0x1023_9178,
+    firing: 0x1023_9114,
+    struck: [(0, 0x1023_7ed4); 6],
+    bowing: 0x1023_8fa8,
+    bow_sound: 8,
+    short: false,
+    boss: true,
+};
+const BOSS_SHORT: DeltaFile = DeltaFile { opening: 0, bow_sound: 10, short: true, ..BOSS_WHOLE };
 
 /// The battlefields whose first target is so large that it keeps its size and has parts 4 to 7 hidden meanwhile (in the first
 /// the ring is about Cindy); those whose other bodies are shown again with the targets; the one whose targets stand on each other.
@@ -120,12 +152,16 @@ const HUGE: [u32; 2] = [0x235_0000, 0x236_0000];
 const WITH_OTHERS: [u32; 2] = [0x247_0000, 0x24a_0000];
 const STACKED: u32 = 0x18b_0046;
 const HUGE_PARTS: std::ops::Range<i32> = 4..8;
+/// How large of its size in the ring a boss is once the ring is whole.
+const THIRD: f32 = 1.0 / 3.0;
 
 /// Which form a file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeltaForm {
     Whole,
     Short,
+    BossWhole,
+    BossShort,
 }
 
 impl DeltaForm {
@@ -133,6 +169,8 @@ impl DeltaForm {
         match self {
             DeltaForm::Whole => &WHOLE,
             DeltaForm::Short => &SHORT,
+            DeltaForm::BossWhole => &BOSS_WHOLE,
+            DeltaForm::BossShort => &BOSS_SHORT,
         }
     }
 }
@@ -549,7 +587,7 @@ impl DeltaAttack {
 
 impl Figure {
     /// 100029a0: a body as it stands, and how large it is to be in the ring.
-    fn new(h: &Host, slot: u8, battle: u32) -> Figure {
+    fn new(h: &Host, slot: u8, file: &DeltaFile, battle: u32) -> Figure {
         let Some(api) = h.api.as_deref() else { return Figure { slot, ..Figure::default() } };
         let body = api.chr_handle(slot);
         let home = api.home_place_now(slot);
@@ -558,7 +596,7 @@ impl Figure {
         let larger = if width <= height { height } else { width };
         let fits = if larger <= SMALL {
             0.001
-        } else if HUGE.contains(&battle) {
+        } else if file.boss || HUGE.contains(&battle) {
             SIZED / larger
         } else if battle == STACKED {
             0.0005
@@ -667,12 +705,13 @@ impl Effect {
         *d = DeltaAttack::new(d.form);
         d.id = id;
         let Some(api) = h.api.as_deref() else { return };
-        d.battle = api.battle_label();
+        let file = d.form.file();
+        d.battle = if file.boss { 0 } else { api.battle_label() };
         let slot = id as u8;
         let monster = (0x14..0x1c).contains(&slot);
         let sisters =
             if monster { [slot, slot - 1, slot.wrapping_sub(2)] } else { [slot, slot + 1, slot + 2] };
-        d.sisters = sisters.map(|s| Figure::new(h, s, d.battle));
+        d.sisters = sisters.map(|s| Figure::new(h, s, file, d.battle));
         let (mut x, mut z) = (0.0f32, 0.0f32);
         for f in &d.sisters {
             z += f.home[2];
@@ -688,7 +727,7 @@ impl Effect {
         let targets = api.target_list(slot);
         d.summoner = (!monster).then(|| api.summoner(slot));
         let listed = api.battle_list(0x10);
-        d.targets = targets.iter().map(|&s| Figure::new(h, s, d.battle)).collect();
+        d.targets = targets.iter().map(|&s| Figure::new(h, s, file, d.battle)).collect();
         d.others = listed
             .into_iter()
             .filter(|s| !sisters.contains(s) && !targets.contains(s) && d.summoner != Some(*s))
@@ -715,7 +754,7 @@ impl Effect {
             return;
         }
         match d.stage {
-            Stage::Opening if d.form == DeltaForm::Short => self.delta_short_opening(d, h),
+            Stage::Opening if d.form.file().short => self.delta_short_opening(d, h),
             Stage::Opening => self.delta_opening(d, h),
             Stage::Fades => {
                 let p = &d.parts[PORTAL].part;
@@ -786,7 +825,8 @@ impl Effect {
     }
 
     fn delta_shaken(&mut self, h: &mut Host, n: u32) {
-        let table = relocate::oef2_get(&self.space, self.layout.oef2, 5, 0);
+        let bosses = matches!(self.magic, 667 | 668);
+        let table = relocate::oef2_get(&self.space, self.layout.oef2, 5, u32::from(bosses));
         let bytes = super::sdk::vibration_bytes(&self.space, table, n);
         if let Some(api) = h.api.as_deref_mut() {
             api.vibration(7, n, bytes);
@@ -996,7 +1036,8 @@ impl Effect {
         }
         let shrunk = left * 0.5 + 0.5;
         d.ring_targets(shrunk * 25.0, d.clock << 8);
-        d.targets.iter_mut().for_each(|t| t.size = t.ring_size * shrunk);
+        let size = if file.boss { shrunk / 3.0 + THIRD } else { shrunk };
+        d.targets.iter_mut().for_each(|t| t.size = t.ring_size * size);
         if 0x13f < d.clock {
             d.go(Stage::Climbs);
         }
@@ -1364,7 +1405,8 @@ impl Effect {
             d.centre = [0.0; 3];
             d.seen_from(0);
             if file.short {
-                d.targets.iter_mut().for_each(|t| t.size = t.ring_size * 0.5);
+                let size = if file.boss { THIRD } else { 0.5 };
+                d.targets.iter_mut().for_each(|t| t.size = t.ring_size * size);
                 d.sisters.iter_mut().for_each(|f| f.hold(h));
                 d.targets.iter_mut().for_each(|f| f.hold(h));
                 self.delta_sky(d, h);
@@ -1926,7 +1968,7 @@ impl DeltaAttack {
             let c = f32::from(c) * 0.007_812_5;
             m.screen_fade([c, c, c, a as f32 * 0.007_812_5], super::programs::blend_state(0x44));
         };
-        let short = self.form == DeltaForm::Short;
+        let short = self.form.file().short;
         let fires = clock - if short { 0x1e } else { 0 };
         match self.shown {
             Stage::Opening if short && (1..=0x14).contains(&clock) => even(clock, 0x14, 0),
@@ -1981,7 +2023,12 @@ mod tests {
     /// Both files' tables are where the port reads them: the parts' records, the shapes, and shots with sensible points.
     #[test]
     fn the_files_load() {
-        for (magic, form) in [(515, DeltaForm::Whole), (611, DeltaForm::Short)] {
+        for (magic, form) in [
+            (515, DeltaForm::Whole),
+            (611, DeltaForm::Short),
+            (667, DeltaForm::BossWhole),
+            (668, DeltaForm::BossShort),
+        ] {
             let Some(e) = load(magic) else { return };
             let file = form.file();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);
