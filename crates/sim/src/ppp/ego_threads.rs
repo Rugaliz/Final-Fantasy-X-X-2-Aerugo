@@ -97,8 +97,8 @@ pub fn pool_init(c: &mut Ctx, pool: u32, [threads, points]: [u8; 2]) {
 }
 
 /// An EgoThCst of 0173's (10005f70), whose threads leave the way angles say: the node they leave from, the angles, their target,
-/// the pool (made before), their values. They follow where it goes, and one is to be sent.
-pub fn angled_cast_init(c: &mut Ctx, n: u32, [from, angles, target, pool, values]: [u32; 5]) {
+/// the pool (made before), their values. One is to be sent.
+pub fn angled_cast_init(c: &mut Ctx, n: u32, [from, angles, target, pool, values]: [u32; 5], flags: u8) {
     let root = c.eg.layout.file.roots[0];
     c.node_init(n, Class::ThCst, root);
     for (at, v) in [
@@ -113,7 +113,7 @@ pub fn angled_cast_init(c: &mut Ctx, n: u32, [from, angles, target, pool, values
     c.set_vec(n + cast::COLOUR, [1.0; 4]);
     let emitter = emitter(c, n);
     c.threads_with(|r| threads::emitter_init(r, emitter));
-    c.set_u8(n + cast::FLAGS, 0x10);
+    c.set_u8(n + cast::FLAGS, flags);
     c.set_u8(n + cast::SENDS, 1);
 }
 
@@ -146,6 +146,17 @@ pub fn cast_arrived(c: &mut Ctx, n: u32) -> Option<[f32; 3]> {
     c.threads_with(|r| threads::first_arrived(r, emitter))
 }
 
+/// Where its first thread's tip is, once it is near its target.
+pub fn cast_near(c: &mut Ctx, n: u32) -> Option<[f32; 3]> {
+    let emitter = emitter(c, n);
+    c.threads_with(|r| threads::first_near(r, emitter))
+}
+
+/// Its threads go by other values from now on.
+pub fn cast_takes(c: &mut Ctx, n: u32, values: u32) {
+    c.set_u32(n + cast::VALUES, values);
+}
+
 fn emitter(c: &Ctx, n: u32) -> Cast {
     Cast {
         threads: n + cast::THREADS,
@@ -174,7 +185,7 @@ pub fn aim_run(c: &mut Ctx, n: u32, frame: u8) {
 /// held) and are drawn.
 pub fn cast_run(c: &mut Ctx, n: u32, frame: u8) {
     let by = c.u32(n + cast::BY);
-    let heading = if c.class(by) == Some(Class::ChrAng) {
+    let heading = if matches!(c.class(by), Some(Class::ChrAng | Class::IVec)) {
         // (10006000 in 0173: its three nodes run first.)
         for at in [cast::FROM, cast::BY, cast::TARGET] {
             let node = c.u32(n + at);

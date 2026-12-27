@@ -673,9 +673,18 @@ pub fn point_along(r: &Run, c: Cast, n: i32) -> Option<([f32; 3], bool)> {
 
 /// The place of its first thread's last point, once that thread has reached its end.
 pub fn first_arrived(r: &Run, c: Cast) -> Option<[f32; 3]> {
+    first_tip(r, c, flag::REACHED_END)
+}
+
+/// The place of its first thread's last point, once that thread is near its target.
+pub fn first_near(r: &Run, c: Cast) -> Option<[f32; 3]> {
+    first_tip(r, c, flag::NEAR_TARGET)
+}
+
+fn first_tip(r: &Run, c: Cast, mark: u32) -> Option<[f32; 3]> {
     let t = r.m.u32(c.threads + emitter::THREADS);
     // (None is out before the emitter's first run.)
-    if t == 0 || u32::from(r.m.u16(t + thread::FLAGS)) & flag::REACHED_END == 0 {
+    if t == 0 || u32::from(r.m.u16(t + thread::FLAGS)) & mark == 0 {
         return None;
     }
     let last = t + thread::POINTS + u32::from(r.m.u8(t + thread::LAST)) * point::SIZE;

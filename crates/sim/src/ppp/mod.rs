@@ -58,6 +58,7 @@ mod giga_graviton;
 mod heave;
 pub mod heavenly_strike;
 mod hellfire;
+mod holy;
 pub mod ifrit_summon;
 mod ixion_summon;
 mod jecht_beam;

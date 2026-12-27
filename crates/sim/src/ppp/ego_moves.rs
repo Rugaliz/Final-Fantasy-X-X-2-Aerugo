@@ -27,6 +27,7 @@ pub fn task_of(magic: u32) -> Option<(u32, u32)> {
         379 => Some((m0379::TASK, m0379::JOB)),
         173 => Some((m0173::TASK, m0173::JOB)),
         424 => Some((m0424::TASK, m0424::JOB)),
+        146 => Some((super::holy::TASK, super::holy::JOB)),
         317 => Some((m0317::TASK, m0317::JOB)),
         478 => Some((m0478::TASK, m0478::JOB)),
         _ => None,
@@ -39,6 +40,8 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, d: u32) -> bool {
         (379, m0379::JOB) => banish(c, task, d),
         (173, m0173::JOB) => breath(c, task, d),
         (424, m0424::JOB) => sunburst(c, task, d),
+        (146, super::holy::JOB) => super::holy::job(c, task, d),
+        (146, super::holy::COMES_JOB) => super::holy::job_comes(c, task, d),
         (317, m0317::JOB) => cross_cleave(c, task, d),
         (478, m0478::JOB) => jecht_bomber(c, task, d),
         (478, m0478::BOUNCES_JOB) => bounces(c, task, d),
@@ -239,7 +242,7 @@ fn breath(c: &mut Ctx, task: u32, d: u32) {
                 c.chr_pos2_init(place, root, TGTS + TARGET + k * TARGET_SIZE);
                 c.set_u8(place + 0x40, 3);
                 aim_init(c, aim, place, [15.0, 1.0, 6.0]);
-                angled_cast_init(c, CASTS + k * CAST, [MOUTH, ANGLES, aim, POOL, VALUES]);
+                angled_cast_init(c, CASTS + k * CAST, [MOUTH, ANGLES, aim, POOL, VALUES], 0x10);
             }
             sounds(c, THREADS_SOUND, f.parts_mat, MOUTH, 1);
             return goes_on(c, d, COUNT, 0x15);
@@ -775,7 +778,7 @@ mod tests {
     #[test]
     fn the_files_load() {
         let Ok(dir) = std::env::var("AERUGO_GAME_DIR") else { return };
-        for magic in [379, 173, 424, 317, 478] {
+        for magic in [146, 379, 173, 424, 317, 478] {
             let file = std::fs::read(format!("{dir}/magicFiles/FFX/magic_{magic:04}.dll")).unwrap();
             let e = Effect::load(magic, &aerugo_formats::magic::DllData::read(&file).unwrap()).unwrap();
             assert!(e.missing.is_empty(), "{magic}: {:?}", e.missing);

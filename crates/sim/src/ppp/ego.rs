@@ -1000,14 +1000,20 @@ impl Ctx<'_, '_, '_> {
                 }
             }
             Class::ThTgt
-                if matches!(self.eg.layout.magic, 70 | 155 | 164 | 173 | 387 | 578 | 609 | 613 | 649) =>
+                if matches!(
+                    self.eg.layout.magic,
+                    70 | 146 | 155 | 164 | 173 | 387 | 578 | 609 | 613 | 649
+                ) =>
             {
                 if self.children_first(w) {
                     super::ego_threads::aim_run(self, n, w.frame);
                 }
             }
             Class::ThCst
-                if matches!(self.eg.layout.magic, 70 | 155 | 164 | 173 | 387 | 578 | 609 | 613 | 649) =>
+                if matches!(
+                    self.eg.layout.magic,
+                    70 | 146 | 155 | 164 | 173 | 387 | 578 | 609 | 613 | 649
+                ) =>
             {
                 if self.children_first(w) {
                     super::ego_threads::cast_run(self, n, w.frame);
