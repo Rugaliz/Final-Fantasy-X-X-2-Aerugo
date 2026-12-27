@@ -250,6 +250,12 @@ fn party_join(g: &mut FieldState, c: &mut NativeCall, chr: u32, join: i32) {
     full_member(g, c);
 }
 
+/// What a script teaches a character (874200): it gives the command's number without its kind (102: Auron's third
+/// Overdrive), the low 12 bits count.
+fn learn_command(save: &mut [u8], chr: i32, command: i32) {
+    crate::stats::set_command(save, chr.max(0) as usize, command as u32 & 0xfff | 0x3000, true);
+}
+
 pub fn register(n: &mut Natives<FieldState>) {
     // 023d: a new game's save image, then the sound mode from its settings (the PS2 sound processor's: see 023a)
     // and the battle data read again (which the sim keeps loaded); returns 1.
@@ -367,12 +373,7 @@ pub fn register(n: &mut Natives<FieldState>) {
             result: Some(|g, c| {
                 g.workers.sys.holds &= !crate::workers::holds::SYSTEM_WINDOW;
                 g.control_refresh();
-                crate::stats::set_command(
-                    &mut c.memory.global[0],
-                    c.scratch[2].max(0) as usize,
-                    c.scratch[3] as u32,
-                    true,
-                );
+                learn_command(&mut c.memory.global[0], c.scratch[2], c.scratch[3]);
                 Value::Int(0)
             }),
         },
@@ -2972,30 +2973,13 @@ pub(super) fn register_02(n: &mut Natives<FieldState>) {
             Value::Int(0)
         }),
     );
-    // 01fc(chr, command): the character learns the command ((chr, command, 1): 0x3000–0x305f
-    // party record +0x3e bits, 0x3060.. save +0x3d6c bits); returns 1 (0 for other ids).
+    // 01fc(chr, command): the character learns the command; returns 1.
     n.register(
         0x01FC,
         Native::result(|_, c| {
-            let cmd = c.stack.pop_int() as u32;
+            let cmd = c.stack.pop_int();
             let chr = c.stack.pop_int();
-            if cmd & 0xffff_f000 != 0x3000 {
-                return Value::Int(0);
-            }
-            let (at, bit) = if cmd < 0x3060 {
-                let i = (cmd & 0xfff) >> 4;
-                (
-                    PARTY_RECORDS as i64 + i64::from(chr) * PARTY_RECORD as i64 + 0x3e + 2 * i64::from(i),
-                    cmd & 0xf,
-                )
-            } else {
-                let k = cmd - 0x60;
-                (0x3d6c + 2 * i64::from((k & 0xfff) >> 4), k & 0xf)
-            };
-            if let Some(b) = usize::try_from(at).ok().and_then(|a| c.memory.global[0].get_mut(a..a + 2)) {
-                let v = u16::from_le_bytes([b[0], b[1]]) | (1 << bit);
-                b.copy_from_slice(&v.to_le_bytes());
-            }
+            learn_command(&mut c.memory.global[0], chr, cmd);
             Value::Int(1)
         }),
     );
@@ -3967,4 +3951,21 @@ fn register_party(n: &mut Natives<FieldState>) {
             Value::Int(1)
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_teach_commands_by_their_number() {
+        // A Jecht's Sphere (Auron, 102), a league's prize (Wakka, 117), Valefor's second Overdrive (205).
+        let mut save = vec![0u8; crate::save::FFX_IMAGE_SIZE];
+        for (chr, number) in [(2, 102), (4, 117), (8, 205)] {
+            let known = |s: &[u8]| crate::stats::has_command(s, chr, 0x3000 | number);
+            assert!(!known(&save));
+            learn_command(&mut save, chr as i32, number as i32);
+            assert!(known(&save));
+        }
+    }
 }
