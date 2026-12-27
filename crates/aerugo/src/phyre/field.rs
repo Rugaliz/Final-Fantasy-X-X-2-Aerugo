@@ -187,6 +187,7 @@ impl WorldLists {
         view: Mat4,
         world: Mat4,
         source: &aerugo_formats::mesh::Mesh,
+        bounds: ([f32; 3], [f32; 3]),
         first: bool,
         opaque: Vec<GameOp>,
         see_through: Vec<GameOp>,
@@ -197,7 +198,7 @@ impl WorldLists {
         let entry = |see_through: bool, item: Vec<GameOp>| super::order::Entry {
             first,
             order: source.render_order,
-            depth: super::order::depth(view, world, source.bounds_min, source.bounds_size, see_through),
+            depth: super::order::depth(view, world, bounds.0, bounds.1, see_through),
             item,
         };
         if !opaque.is_empty() {
@@ -206,6 +207,36 @@ impl WorldLists {
         if !see_through.is_empty() {
             self.post_see_through.push(entry(true, see_through));
         }
+    }
+}
+
+impl WorldLists {
+    fn lists(&mut self) -> [&mut Vec<super::order::Entry<Vec<GameOp>>>; 4] {
+        [&mut self.opaque, &mut self.see_through, &mut self.post_opaque, &mut self.post_see_through]
+    }
+
+    fn lengths(&mut self) -> [usize; 4] {
+        self.lists().map(|l| l.len())
+    }
+
+    /// The depths of what came after `from` as the depth bias table has them (9f2250): × the scale, + the offset.
+    fn bias(&mut self, from: [usize; 4], (scale, offset): (f32, f32)) {
+        for (list, from) in self.lists().into_iter().zip(from) {
+            for e in &mut list[from..] {
+                e.depth = e.depth * scale + offset;
+            }
+        }
+    }
+}
+
+/// DepthBiasHooks::onCharacterInstantiated (6e4100): how a character's mesh instance `n` is sorted: all of them on map
+/// 0x189, and the first four of m121 and m281 (Spherimorph's and the other's see-through shells).
+fn depth_bias(map: u32, path: &str, n: usize) -> Option<(f32, f32)> {
+    let is = |name: &str| path.contains(&format!("/{name}/"));
+    match map {
+        0x189 => Some((1.0, 800.0)),
+        0x278 => is("m121").then(|| [800.0, 804.0, 808.0, 812.0].get(n).map(|&o| (0.0, o))).flatten(),
+        _ => (is("m121") || is("m281")).then(|| [0.0, 2.0, 4.0, 20.0].get(n).map(|&o| (1.0, o))).flatten(),
     }
 }
 
@@ -223,8 +254,8 @@ const WATER_COPY_SAMPLER: aerugo_formats::mesh::SamplerState = aerugo_formats::m
 const WATER_MASK_SAMPLER: aerugo_formats::mesh::SamplerState =
     aerugo_formats::mesh::SamplerState { min_filter: 0, mag_filter: 0, ..WATER_COPY_SAMPLER };
 
-/// A material of the passes postOpaque / postTransparent where they are not drawn at their stage: a model of
-/// the main world (the monsters m121 and m281 only), or a frame without the post chain. Reported per model.
+/// A material of the passes postOpaque / postTransparent where they are not drawn at their stage: a frame without the
+/// post chain. Reported per model.
 fn post_pass_gap(reported: &mut std::collections::HashSet<String>, pass: &str, path: &str) {
     if pass.starts_with("post") && reported.insert(format!("post pass {path}")) {
         log::error!(
@@ -737,7 +768,8 @@ impl FieldRenderer {
                 &mut self.reported,
                 path,
             );
-            map_world.add_post(scene.view, world, source, source.kind == 1, post_solid, post_later);
+            let bounds = (source.bounds_min, source.bounds_size);
+            map_world.add_post(scene.view, world, source, bounds, source.kind == 1, post_solid, post_later);
         }
         map_world
     }
@@ -1449,6 +1481,7 @@ impl FieldRenderer {
                 }
                 let (mut solid, mut later) = (Vec::new(), Vec::new());
                 let (mut second_solid, mut second_later) = (Vec::new(), Vec::new());
+                let (mut post_solid, mut post_later) = (Vec::new(), Vec::new());
                 let second_object =
                     second.as_ref().map(|(_, s)| Arc::new(object_values(world, s.view, s.projection)));
                 for seg in &mesh.segments {
@@ -1470,7 +1503,9 @@ impl FieldRenderer {
                     let Some((pass, transparent)) = self.programs.main_pass(vfs, model.game, material) else {
                         continue;
                     };
-                    post_pass_gap(&mut self.reported, &pass, a.path);
+                    if post.is_none() {
+                        post_pass_gap(&mut self.reported, &pass, a.path);
+                    }
                     let own = usize::try_from(fseg.part).ok().and_then(|p| a.parts_alpha.get(p).copied());
                     let own = own.filter(|&v| v < 1.0).map(|v| {
                         let [r, g, b, alpha] = a.material;
@@ -1804,7 +1839,9 @@ impl FieldRenderer {
                     }
                     // (A fading or tinted material swaps its Transparent pass and is skipped in pass Opaque.)
                     let late = transparent || fading || hsv.is_some();
-                    if late {
+                    if post.is_some() && pass.starts_with("post") {
+                        if pass == "postOpaque" { post_solid.extend(draws) } else { post_later.extend(draws) }
+                    } else if late {
                         later.extend(draws)
                     } else {
                         solid.extend(draws)
@@ -1959,10 +1996,17 @@ impl FieldRenderer {
                 if by_situation && a.situation != 0 {
                     body_situation[0].append(&mut solid);
                     body_situation[1].append(&mut later);
+                    body_situation[1].append(&mut post_later);
                     continue;
                 }
                 let lists = if apart { &mut apart_world } else { &mut main_world };
+                let from = lists.lengths();
                 lists.add(scene.view, world, source, bounds, false, solid, later, &mut self.reported, a.path);
+                lists.add_post(scene.view, world, source, bounds, false, post_solid, post_later);
+                let map_id = objects.shadow.map_or(0, |s| s.map_id);
+                if let Some(bias) = depth_bias(map_id, a.path, mesh.source) {
+                    lists.bias(from, bias);
+                }
             }
             if body_situation.iter().any(|l| !l.is_empty()) {
                 situations.push((a.situation, body_situation));
@@ -2061,12 +2105,18 @@ impl FieldRenderer {
         super::parts::part("effects, order");
         let WorldLists { opaque, see_through: map_see_through, post_opaque, post_see_through } = map_world;
         ops.extend(super::order::world(vec![opaque]).into_iter().flatten());
-        // The water's passes, for the post chain to place after the ambient occlusion: pass postOpaque and
-        // pass postTransparent of the map's world (of the main world's models only two monsters have such a
-        // pass: reported where they draw).
+        // The water's passes, for the post chain to place after the ambient occlusion: pass postOpaque of the map's
+        // world, then of the characters' (two monsters'), and pass postTransparent of both, in the order of the
+        // see-through passes.
+        let main_post = [&mut main_world.post_opaque, &mut main_world.post_see_through].map(std::mem::take);
+        let [solid, later] = main_post.map(|l| super::order::world(vec![l]).into_iter().flatten());
+        let map_later = super::order::world(vec![post_see_through]).into_iter().flatten();
         let water = super::post::WaterOps {
-            mask: super::order::world(vec![post_opaque]).into_iter().flatten().collect(),
-            draws: super::order::world(vec![post_see_through]).into_iter().flatten().collect(),
+            mask: super::order::world(vec![post_opaque]).into_iter().flatten().chain(solid).collect(),
+            draws: match map_alpha_fast {
+                true => map_later.chain(later).collect(),
+                false => later.chain(map_later).collect(),
+            },
         };
         // The ground quads (the scene's dynamic geometry cluster): with the characters' see-through draws
         // while the cluster is in their world; in its own world they draw after the map's see-through pass in
@@ -2133,10 +2183,11 @@ impl FieldRenderer {
             ops.append(&mut layer_ops);
             ops.append(&mut ground_own);
         }
-        // The characters drawn apart: their world's opaque pass, then its see-through pass.
-        let WorldLists { opaque, see_through, .. } = apart_world;
+        // The characters drawn apart: their world's opaque pass, then its see-through pass, then postTransparent.
+        let WorldLists { opaque, see_through, post_see_through, .. } = apart_world;
         let mut apart_ops: Vec<GameOp> = super::order::world(vec![opaque]).into_iter().flatten().collect();
         apart_ops.extend(super::order::world(vec![see_through]).into_iter().flatten());
+        apart_ops.extend(super::order::world(vec![post_see_through]).into_iter().flatten());
         let WorldLists { opaque, see_through, .. } = second_world;
         let mut second_ops: Vec<GameOp> = super::order::world(vec![opaque]).into_iter().flatten().collect();
         second_ops.extend(super::order::world(vec![see_through]).into_iter().flatten());
