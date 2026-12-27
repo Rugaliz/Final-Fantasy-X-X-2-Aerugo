@@ -540,11 +540,15 @@ impl VfxRenderer {
                 continue;
             }
             let (data, stride) = match e.semantic.to_ascii_uppercase().as_str() {
-                "POSITION" => (floats(&seg.positions), 12),
+                // (The screen fade's quad calls them VERTEX.)
+                "POSITION" | "VERTEX" => (floats(&seg.positions), 12),
                 "NORMAL" => (floats(&seg.normals), 12),
                 "COLOR" => (floats(&seg.colours), 16),
                 "TEXCOORD" => (floats(&seg.uvs), 8),
-                _ => continue,
+                other => {
+                    missing.push(format!("the vertices' {other} ({path})"));
+                    continue;
+                }
             };
             let offset = push_aligned(transient, &data);
             vertex_buffers.push(VertexBinding {

@@ -99,6 +99,7 @@ mod reaper;
 pub mod reel_files;
 pub mod reels;
 pub mod relocate;
+mod rolled_up;
 pub mod scan;
 pub mod sdk;
 mod shell_end;

@@ -581,11 +581,19 @@ impl Effect {
 }
 
 /// 0x3cc (72c730): a turn about X by the engine's sine table (0x10000 a turn).
-fn turn_x(a: u32) -> Mat {
+pub(super) fn turn_x(a: u32) -> Mat {
     let t = crate::traced_tables::sine();
     let s = t[(a >> 4 & 0xfff) as usize];
     let c = t[(a.wrapping_add(0x4000) >> 4 & 0xfff) as usize];
     [1.0, 0.0, 0.0, 0.0, 0.0, c, s, 0.0, 0.0, -s, c, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+/// 0x3dc (72c920): the same about Y.
+pub(super) fn turn_y(a: u32) -> Mat {
+    let t = crate::traced_tables::sine();
+    let s = t[(a >> 4 & 0xfff) as usize];
+    let c = t[(a.wrapping_add(0x4000) >> 4 & 0xfff) as usize];
+    [c, 0.0, -s, 0.0, 0.0, 1.0, 0.0, 0.0, s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0]
 }
 
 #[cfg(test)]
