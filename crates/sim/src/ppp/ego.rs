@@ -259,6 +259,7 @@ pub enum Dll {
     UltimaFury,
     /// 0070, 0570 and 0597 (see [`super::ixion_summon`]).
     IxionSummon,
+    JechtShot,
     /// 0155, 0609, 0164 and 0613 (see [`super::thors_hammer`]).
     ThorsHammer,
     /// 0106 (see [`super::ultima`]).
@@ -276,6 +277,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         597 => super::ixion_summon::SHORT_FILE,
         155 | 164 | 609 | 613 => super::thors_hammer::file(magic),
         533 => super::anima_summon::FILE,
+        577 => super::jecht_shot::FILE,
         152 => super::anima_summon::PLAYER_FILE,
         601 => super::anima_summon::SHORT_FILE,
         603 => super::energy_ray::SHORT_FILE,
@@ -323,6 +325,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         155 | 164 | 609 | 613 => Dll::ThorsHammer,
         152 | 533 | 601 => Dll::AnimaSummon,
         106 => Dll::Ultima,
+        577 => Dll::JechtShot,
         445 => Dll::UltimaFury,
         76 | 77 => Dll::Fire,
         78..=81 => Dll::Strike,
@@ -857,6 +860,11 @@ impl Ctx<'_, '_, '_> {
                     self.set_vec(n + node::VALUE, p);
                 }
             }
+            Class::BgValL if self.eg.layout.dll == Dll::JechtShot => {
+                if self.children_first(w) {
+                    super::jecht_shot::dark_run(self, n);
+                }
+            }
             Class::RtPos2 => {
                 if self.children_first(w) {
                     let m = self.u32(n + 0x3c);
@@ -993,7 +1001,7 @@ impl Ctx<'_, '_, '_> {
             }
             Class::Shake => {
                 if self.children_first(w) {
-                    if self.eg.layout.magic == 513 {
+                    if matches!(self.eg.layout.magic, 513 | 577) {
                         return super::ego_walk::fading_shake_run(self, n);
                     }
                     super::ego_walk::shake_run(self, n);
@@ -1029,7 +1037,7 @@ impl Ctx<'_, '_, '_> {
                     super::power_wave::glow_run(self, n);
                 }
             }
-            Class::MovMat if self.eg.layout.magic == 573 => {
+            Class::MovMat if matches!(self.eg.layout.magic, 573 | 577) => {
                 if self.children_first(w) {
                     super::triumphant_grasp::carry_run(self, n, w.frame);
                 }
@@ -1138,7 +1146,10 @@ impl Ctx<'_, '_, '_> {
                 self.children_first(w);
             }
             Class::EgdBlur2
-                if matches!(self.eg.layout.dll, Dll::AnimaSummon | Dll::IxionSummon | Dll::ThorsHammer) =>
+                if matches!(
+                    self.eg.layout.dll,
+                    Dll::AnimaSummon | Dll::IxionSummon | Dll::ThorsHammer | Dll::JechtShot
+                ) =>
             {
                 if self.children_first(w) {
                     super::summon_scene::blur_run(self, n);
@@ -2565,6 +2576,7 @@ impl Effect {
             Dll::FoeEnd => super::ego_events::start(&mut c, id),
             Dll::EnergyRay => super::energy_ray::start(&mut c, id),
             Dll::IxionSummon => super::ixion_summon::start(&mut c, id),
+            Dll::JechtShot => super::jecht_shot::start(&mut c, id),
             Dll::ThorsHammer => super::thors_hammer::start(&mut c, id),
             Dll::AnimaSummon => super::anima_summon::start(&mut c, id),
             Dll::Ultima => super::ultima::start(&mut c, id),
@@ -2580,6 +2592,7 @@ impl Effect {
             Dll::RisingSummon => super::ego_files::rising_stop(&mut c),
             Dll::EnergyRay => super::energy_ray::stop(&mut c),
             Dll::IxionSummon => super::ixion_summon::stop(&mut c),
+            Dll::JechtShot => super::jecht_shot::stop(&mut c),
             Dll::ThorsHammer => super::thors_hammer::stop(&mut c),
             Dll::AnimaSummon => super::anima_summon::stop(&mut c),
             Dll::StoneBody => super::stone_body::stop(&mut c),
@@ -2594,6 +2607,7 @@ impl Effect {
             Dll::EnergyRay => super::energy_ray::ready(&mut c),
             Dll::AnimaSummon => super::anima_summon::ready(&mut c),
             Dll::IxionSummon => super::ixion_summon::ready(&mut c),
+            Dll::JechtShot => super::jecht_shot::ready(&mut c),
             Dll::ThorsHammer => super::thors_hammer::ready(&mut c),
             _ if waits(c.eg.layout.magic) => super::ego_files::ready(&mut c, 1),
             _ => super::ego_files::ready_at_once(&mut c),
@@ -2617,6 +2631,7 @@ impl Effect {
             | Dll::FoeEnd => super::ego_files::draw(&mut c),
             Dll::EnergyRay => super::energy_ray::draw(&mut c),
             Dll::IxionSummon => super::ixion_summon::draw(&mut c),
+            Dll::JechtShot => super::jecht_shot::draw(&mut c),
             Dll::ThorsHammer => super::thors_hammer::draw(&mut c),
             Dll::AnimaSummon => super::anima_summon::draw(&mut c),
         }

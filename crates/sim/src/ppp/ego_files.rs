@@ -124,6 +124,15 @@ impl Ctx<'_, '_, '_> {
         g
     }
 
+    /// 0x378: a set of the file's textures loaded over the ones before it. The renderer has them all; which of a page's is
+    /// found moves on with some files' sets.
+    pub(super) fn textures_loaded(&mut self, first: u16, last: i16) {
+        let magic = self.e.magic;
+        if let Some(m) = self.h.et.as_deref_mut() {
+            crate::et::ops::texture_variant(&mut m.texture_variant, magic, first, last);
+        }
+    }
+
     /// The ready sequence (the run entry): the effect system free (0x384), the textures in (0x4e4), the sounds
     /// in (0x894) then MsEffectReady(id, `n`), and the motion level above 0 (0x38c).
     fn ready_run(&mut self, n: i32) {
@@ -832,6 +841,9 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
         return;
     }
     if c.eg.layout.dll == super::ego::Dll::IxionSummon && super::ixion_summon::job(c, job, task, data) {
+        return;
+    }
+    if c.eg.layout.dll == super::ego::Dll::JechtShot && super::jecht_shot::job(c, job, task, data) {
         return;
     }
     if c.eg.layout.dll == super::ego::Dll::EnergyRay && super::energy_ray::job(c, job, task, data) {

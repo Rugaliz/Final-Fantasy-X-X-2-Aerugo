@@ -322,7 +322,7 @@ const LANDS: [u32; 5] = [0x88, 0xb4, 0x2bc, 0x410, 0x510];
 
 /// This file's EgoMovMat beside a matrix node's: it goes from one matrix to another without a jump: to go over, the matrix it
 /// goes over to, how it lies in the one it is in (its turn and place), its size there, its character.
-mod carry {
+pub(super) mod carry {
     pub const GOES: u32 = 0x149;
     pub const TO: u32 = 0x14c;
     pub const LIES: u32 = 0x150;
@@ -439,7 +439,7 @@ fn lands(c: &mut Ctx, d: u32, chr: u32) {
 }
 
 /// This file's EgoMovMat's construction (10003660).
-fn carry_init(c: &mut Ctx, n: u32, angles: u32, scale: u32, chr: u32) {
+pub(super) fn carry_init(c: &mut Ctx, n: u32, angles: u32, scale: u32, chr: u32) {
     let f = c.eg.layout.file;
     c.node_init(n, Class::MovMat, f.roots[0]);
     for (at, v) in [
@@ -513,6 +513,10 @@ pub fn carry_run(c: &mut Ctx, n: u32, frame: u8) {
         c.set_vec(n + carry::PLACE, [place[0], place[1], place[2], 1.0]);
         c.set_u32(n + mat::PARENT, to);
         c.set_u8(n + carry::GOES, 0);
+    }
+    // (0577's stops here: its body reads the matrix by itself.)
+    if c.eg.layout.magic == 577 {
+        return;
     }
     let chr = c.u32(n + carry::CHR);
     let (slot, handle, held) = (c.u32(chr + SLOT) as u8, c.u32(chr + HANDLE), c.u16(chr + FLAGS) & 0x10 != 0);

@@ -53,8 +53,17 @@ pub const EYE_MODE: u32 = 0x135;
 pub const FOCUS_MODE: u32 = 0x136;
 const SHIFT_MODE: u32 = 0x137;
 
-/// Its construction (10003ed0): the battle's own effect camera, still, `distance` its lens.
+/// Its construction (10003ed0): the battle's own effect camera, still, `distance` its lens; the battle's special camera waits.
 pub fn init(c: &mut Ctx, n: u32, parent: u32, distance: f32) {
+    begins(c, n, parent, distance, true);
+}
+
+/// The same with the special camera as it is (100036d0 in 0577).
+pub fn init_beside(c: &mut Ctx, n: u32, parent: u32, distance: f32) {
+    begins(c, n, parent, distance, false);
+}
+
+fn begins(c: &mut Ctx, n: u32, parent: u32, distance: f32, alone: bool) {
     c.node_init(n, super::ego::Class::Cam, parent);
     for at in (FOCUS..SHOWN + 4)
         .step_by(4)
@@ -70,7 +79,9 @@ pub fn init(c: &mut Ctx, n: u32, parent: u32, distance: f32) {
     let handle = c.h.api.as_deref_mut().map_or(0, |api| {
         let handle = api.camera_get(1, 0, 7);
         shown = api.camera_distance();
-        api.special_camera_pause(1);
+        if alone {
+            api.special_camera_pause(1);
+        }
         api.camera_move_stop(handle, 0);
         api.camera_move_stop(handle, 1);
         handle
@@ -244,11 +255,15 @@ pub fn run(c: &mut Ctx, n: u32, frame: u8) {
     let handle = c.u32(n + HANDLE);
     let (eye, focus) = (c.vec(n + EYE), c.vec(n + FOCUS));
     let (x, y, distance) = (c.f32(n + SHIFT), c.f32(n + SHIFT + 4), c.f32(n + DISTANCE));
+    let shifts = c.eg.layout.magic != 577;
     if let Some(api) = c.h.api.as_deref_mut() {
         api.camera_set_vec(handle, 1, eye);
         api.camera_set_vec(handle, 0, focus);
         api.camera_set_roll(handle, roll);
-        api.camera_screen_offset(handle, x, y);
+        // (0577's leaves the shift alone.)
+        if shifts {
+            api.camera_screen_offset(handle, x, y);
+        }
         api.camera_set_distance(handle, distance);
     }
 }

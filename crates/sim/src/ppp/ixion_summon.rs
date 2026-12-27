@@ -571,6 +571,9 @@ fn event_step(c: &mut Ctx, task: u32, d: u32) -> bool {
             goes(c, 0x33);
         }
         0x33 if 0x1e <= frames => {
+            if c.eg.layout.magic == 70 {
+                c.textures_loaded(10, 0xb);
+            }
             plays(c, him, 0xdc);
             again(c);
             goes(c, 0x34);

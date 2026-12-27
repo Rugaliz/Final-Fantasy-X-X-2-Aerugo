@@ -67,6 +67,7 @@ mod holy;
 pub mod ifrit_summon;
 mod ixion_summon;
 mod jecht_beam;
+mod jecht_shot;
 pub mod karma;
 mod kilika;
 mod kozuka;
