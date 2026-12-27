@@ -475,6 +475,8 @@ pub enum Job {
     Metamorphosis(super::metamorphosis::MetaJob),
     /// 0348's.
     MetamorphosisFirst(super::metamorphosis_first::FirstJob),
+    /// 0205's.
+    Angel(super::angel_life::AngelJob),
     VanishMotes,
     VanishEnd,
     PairEnd,
@@ -1500,6 +1502,7 @@ impl Effect {
                 Job::Shell(j) => e.shell_job(t, h, task, j),
                 Job::Metamorphosis(j) => e.metamorphosis_job(t, h, j),
                 Job::MetamorphosisFirst(j) => e.metamorphosis_first_job(t, h, j),
+                Job::Angel(j) => e.angel_job(t, h, j),
                 Job::Graviton(j) => e.graviton_job(t, h, task, j),
                 Job::DiamondScene => e.diamond_scene(t, h),
                 Job::DiamondParts => e.diamond_parts(t, h),

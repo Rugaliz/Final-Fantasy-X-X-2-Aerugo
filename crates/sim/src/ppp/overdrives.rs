@@ -159,6 +159,8 @@ pub enum Overdrive {
     /// 0350 ([`super::metamorphosis`]) and 0348 ([`super::metamorphosis_first`]).
     Metamorphosis,
     MetamorphosisFirst,
+    /// 0205 ([`super::angel_life`]).
+    AngelLife,
     /// 0431, Yojimbo's Kozuka ([`super::kozuka`]).
     Kozuka,
     /// 0432, his Wakizashi ([`super::wakizashi`]).
@@ -1990,6 +1992,10 @@ pub fn layout(
             Overdrive::MetamorphosisFirst,
             Layout { oef2: 0x1000_a260, table: 0x1000_91c8, work: 0x100c_fde0, work_size: 0x4_0000 },
         ),
+        205 => plain(
+            Overdrive::AngelLife,
+            Layout { oef2: 0x1000_8050, table: 0x1000_7098, work: 0x1008_ae60, work_size: 0x4_0000 },
+        ),
         270 => plain(
             Overdrive::ManaBeam,
             Layout { oef2: 0x1000_9000, table: 0x1000_80d8, work: 0x100f_43f0, work_size: 0x4_0000 },
@@ -2254,6 +2260,8 @@ pub struct OverdriveState {
     pub metamorphosis: Option<super::metamorphosis::Metamorphosis>,
     /// 0348's.
     pub metamorphosis_first: Option<Box<super::metamorphosis_first::MetamorphosisFirst>>,
+    /// 0205's.
+    pub angel: Option<super::angel_life::AngelLife>,
     /// 0431's.
     pub kozuka: Option<Box<super::kozuka::Kozuka>>,
     /// 0269's and 0380's.
@@ -2792,6 +2800,7 @@ impl OverdriveState {
             shell: None,
             metamorphosis: None,
             metamorphosis_first: None,
+            angel: None,
             graviton: None,
             diamond: None,
             kozuka: None,
@@ -3007,6 +3016,7 @@ impl Effect {
             Overdrive::ShellEnd => Some(Effect::shell_set_up as _),
             Overdrive::Metamorphosis => Some(Effect::metamorphosis_set_up as _),
             Overdrive::MetamorphosisFirst => Some(Effect::metamorphosis_first_set_up as _),
+            Overdrive::AngelLife => Some(Effect::angel_set_up as _),
             Overdrive::GigaGraviton => Some(Effect::graviton_set_up as _),
             Overdrive::HeavenlyStrike => Some(Effect::heavenly_strike_set_up as _),
             Overdrive::DiamondDust | Overdrive::DiamondShort => Some(Effect::diamond_set_up as _),
@@ -3353,6 +3363,7 @@ impl Effect {
             | Overdrive::ShellEnd
             | Overdrive::Metamorphosis
             | Overdrive::MetamorphosisFirst
+            | Overdrive::AngelLife
             | Overdrive::GigaGraviton
             | Overdrive::HeavenlyStrike
             | Overdrive::DiamondDust
