@@ -893,8 +893,10 @@ pub(super) fn ground_seen(c: &mut Ctx, n: u32, about: u32, angles: u32, reach: f
 
 /// What a file's start does beside the shared one.
 pub fn start(c: &mut Ctx) {
-    if c.eg.layout.magic == 179 {
-        start_0179(c);
+    match c.eg.layout.magic {
+        179 => start_0179(c),
+        585 => super::draws_sword::start(c),
+        _ => {}
     }
 }
 

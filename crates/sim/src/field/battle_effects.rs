@@ -249,6 +249,12 @@ impl EffectApi for BattleEngine<'_> {
     fn display_set(&mut self, bits: u32) {
         self.st.map_display |= bits;
     }
+    fn map_effects_on(&mut self, id: i32) {
+        super::ship_spray::id_on(&mut self.st.map_effects, id);
+    }
+    fn map_effects_off(&mut self, id: i32) {
+        super::ship_spray::id_off(&mut self.st.map_effects, id);
+    }
     fn hide_map_effects(&mut self, id: i32) {
         super::map_fx::set_flag_10(self.st, id, true);
     }

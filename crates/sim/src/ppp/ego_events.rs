@@ -459,7 +459,7 @@ pub(super) fn flash_init(c: &mut Ctx, n: u32) {
 }
 
 /// 10006810: the flash runs once from grey `from` to nothing, `step` of its way a frame.
-fn flash_from(c: &mut Ctx, n: u32, from: f32, step: f32) {
+pub(super) fn flash_from(c: &mut Ctx, n: u32, from: f32, step: f32) {
     let (now, to) = ([from, from, from, 128.0], [0.0, 0.0, 0.0, 128.0]);
     c.set_vec(n + flash::NOW, now);
     c.set_vec(n + flash::TO, to);
@@ -469,7 +469,7 @@ fn flash_from(c: &mut Ctx, n: u32, from: f32, step: f32) {
     c.set_f32(n + flash::ALONG, 0.0);
 }
 
-fn flash_ends(c: &mut Ctx, n: u32) {
+pub(super) fn flash_ends(c: &mut Ctx, n: u32) {
     let f = c.u16(n + flash::ENDS) | 1;
     c.set_u16(n + flash::ENDS, f);
 }

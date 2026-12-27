@@ -111,14 +111,14 @@ pub fn frame(g: &mut FieldState, image: &[u8]) {
 
 /// pppFpIDon (729700), pppFpIDoff (729660): the effect runs again from its start, or drains; pppFpIDdispOff (729570) and
 /// pppFpIDdispOn (7295b0): hidden, or not.
-fn id_on(fx: &mut MapEffects, id: i32) {
+pub(super) fn id_on(fx: &mut MapEffects, id: i32) {
     fx.each(id, |e| {
         e.state = 0;
         e.mode = 0;
     });
 }
 
-fn id_off(fx: &mut MapEffects, id: i32) {
+pub(super) fn id_off(fx: &mut MapEffects, id: i32) {
     fx.each(id, |e| e.mode = 1);
 }
 

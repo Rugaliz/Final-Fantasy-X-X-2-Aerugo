@@ -1024,7 +1024,7 @@ impl Ctx<'_, '_, '_> {
                     super::ego_threads::cast_run(self, n, w.frame);
                 }
             }
-            Class::ChrOvr if matches!(self.eg.layout.magic, 578 | 649) => {
+            Class::ChrOvr if matches!(self.eg.layout.magic, 578 | 585 | 649) => {
                 if self.children_first(w) {
                     super::power_wave::glow_run(self, n);
                 }

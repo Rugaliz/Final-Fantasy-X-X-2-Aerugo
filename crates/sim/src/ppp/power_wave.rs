@@ -617,10 +617,18 @@ mod glow {
 
 /// 10007cb0: the one they wave at glows. (10002fa0 makes a copy of the body's PS2 mesh, which the remaster never draws.)
 fn glows(c: &mut Ctx, d: u32, chr: u32, by: u32) {
-    let f = c.eg.layout.file;
     c.task_add(d, tasks(c.eg.layout.magic)[4], d);
-    let texture = relocate::oef2_get(&c.e.space, f.oef2, 2, 2);
-    let n = d + GLOW;
+    glow_at(c, d + GLOW, chr, by, 2);
+    c.set_u32(d + GLOW + glow::COLOUR, 0x0080_2080);
+    c.set_u32(d + GLOW_CHR, chr);
+    c.set_u32(d + GOES[0], 0);
+    c.set_u32(d + STATE, 0);
+}
+
+/// 10003060: an EgoChrOvr at `n` over a character, its texture the file's `texture`, grey.
+pub(super) fn glow_at(c: &mut Ctx, n: u32, chr: u32, by: u32, texture: u32) {
+    let f = c.eg.layout.file;
+    let texture = relocate::oef2_get(&c.e.space, f.oef2, 2, texture);
     c.node_init(n, Class::ChrOvr, f.roots[1]);
     c.set_mat(n + glow::MATRIX, &IDENTITY);
     for (at, v) in [
@@ -629,7 +637,7 @@ fn glows(c: &mut Ctx, d: u32, chr: u32, by: u32) {
         (glow::TEXTURE, texture),
         (glow::MESH, 0),
         (glow::FLAGS, 2),
-        (glow::COLOUR, 0x0080_2080),
+        (glow::COLOUR, 0x8080_8080),
         (glow::NEAR, 20000.0f32.to_bits()),
         (glow::FLAT, 0),
         (glow::GONE[0], 0),
@@ -638,9 +646,6 @@ fn glows(c: &mut Ctx, d: u32, chr: u32, by: u32) {
         c.set_u32(n + at, v);
     }
     c.set_u16(n + glow::DELAY, 1);
-    c.set_u32(d + GLOW_CHR, chr);
-    c.set_u32(d + GOES[0], 0);
-    c.set_u32(d + STATE, 0);
 }
 
 /// Its job (10007b30): it comes, the body itself brighter by far, stays and goes.
@@ -715,7 +720,7 @@ pub fn glow_run(c: &mut Ctx, n: u32) {
         let matrix = c.mat(n + glow::MATRIX);
         if let Some(body) = c.h.api.as_deref().and_then(|a| a.body_key(handle)) {
             c.e.render.push(RenderCall::Specular(Box::new(SpecularDraw {
-                last: true,
+                last: matches!(c.eg.layout.magic, 578 | 649),
                 body,
                 mode: 0,
                 texture,
