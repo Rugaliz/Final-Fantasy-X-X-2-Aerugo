@@ -881,12 +881,10 @@ pub fn special_frame(b: &mut Battle) {
         }
         b.globals.special_matrix = Some(m);
     }
+    if let Some(m) = b.globals.special_matrix {
+        b.field_calls.push(super::FieldCall::SeaMatrix(m));
+    }
     b.field_calls.push(super::FieldCall::SeaFlow([0.0, 6.0]));
-    super::natives::gap_once(
-        b,
-        "special battle 2 / 3's sea matrix (Yn_SeaSetMatrix) is not handed to its map's background object \
-         (rcbgFPm565Proc010 922fe0, maps 0x235 and 0x236)",
-    );
 }
 
 /// MsTransSpPos (79e1b0)(0, p): in special battles 2 / 3 the place turned by the special matrix with its

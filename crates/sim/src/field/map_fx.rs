@@ -548,13 +548,23 @@ pub(crate) const SEA_TURN: u32 = 0x50;
 /// 923100(id, 6, 2): the third work of the seventh program of the first object of the effect `id`; none before
 /// the effect has objects.
 fn sea_work(g: &FieldState, id: i32) -> Option<u32> {
+    object_work(g, id, 0)
+}
+
+/// rcbgFpGetWork (923190)(id, nth, 6, 2): the same of its object `nth`, counted along the chain.
+fn object_work(g: &FieldState, id: i32, nth: usize) -> Option<u32> {
     let rt = g.map_runtime.as_ref()?;
     let e = g.map_effects.0.iter().find(|e| e.id as u16 == id as u16)?;
-    let object = e.part.objects;
+    let m = &rt.space;
+    let mut object = e.part.objects;
+    for _ in 0..nth {
+        if object != 0 {
+            object = m.u32(object);
+        }
+    }
     if object == 0 {
         return None;
     }
-    let m = &rt.space;
     let definition = m.u32(m.u32(object + 8));
     let program = definition + 0x28 + 6 * 0x10;
     Some(m.u32(m.u32(program + 0xc) + 2 * 4) + 0xa0 + object)
@@ -584,6 +594,23 @@ pub(super) fn sea(g: &FieldState, at: u32) -> Option<[f32; 3]> {
     let work = sea_work(g, SEA)?;
     let m = &g.map_runtime.as_ref()?.space;
     Some(std::array::from_fn(|k| m.f32(work + at + 4 * k as u32)))
+}
+
+/// 922fe0's part in the sea's work: its matrix given from outside, and its second object's scroll what the first's
+/// leaves of 32768. False while the sea has not both objects.
+pub(super) fn give_sea_matrix(g: &mut FieldState, matrix: &Mat) -> bool {
+    let (Some(first), Some(second)) = (sea_work(g, SEA), object_work(g, SEA, 1)) else { return false };
+    let Some(rt) = g.map_runtime.as_mut() else { return false };
+    let m = &mut rt.space;
+    for (k, v) in matrix.iter().enumerate() {
+        m.set_f32(first + 4 * k as u32, *v);
+    }
+    m.set_u8(first + 0xe5, 1);
+    for (to, from) in [(4, 0xb8), (0x10, 0xc4)] {
+        let rest = (32768.0 - f64::from(m.f32(first + from))) as f32;
+        m.set_f32(second + to, rest);
+    }
+    true
 }
 
 /// yiSetRotTransDObj (91aea0): the sea's flow along its tiles each frame, in the place of its program's own.

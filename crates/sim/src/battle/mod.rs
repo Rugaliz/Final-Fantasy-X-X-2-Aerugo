@@ -339,6 +339,8 @@ pub enum FieldCall {
     SeaPlace([f32; 3]),
     SeaTurn([f32; 3]),
     SeaFlow([f32; 2]),
+    /// Yn_SeaSetMatrix (91ae60).
+    SeaMatrix(crate::chr::elements::Mat),
     /// The current music fades out over these frames; it is stopped and another one read; that one starts.
     MusicFade(i32),
     MusicRead(i32),

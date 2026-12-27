@@ -15,6 +15,7 @@ use aerugo_script::vm::{NativeCall, Value, WAIT_DONE};
 use aerugo_script::{Natives, Phase, RequestMode, Vm};
 use aerugo_vfs::{Language, Vfs};
 
+pub mod airship_sea;
 pub mod albhed_read;
 pub mod autosave;
 pub mod battle_effects;
@@ -1234,6 +1235,9 @@ pub struct FieldState {
     pub special_shot: Option<blitz_shot::SpecialShot>,
     /// The S.S. Liki's spray, its map's background object.
     pub ship_spray: ship_spray::ShipSpray,
+    /// The same of the airship's battles over the sea, and the matrix its sea was last given (Yn_SeaSetMatrix 91ae60).
+    pub airship_sea: airship_sea::AirshipSea,
+    pub sea_matrix: crate::chr::elements::Mat,
     pub map_effects_on: map_fx::EffectsOn,
     /// The map effects' particle runtime (from the map package's table).
     pub map_runtime: Option<Box<map_fx::MapRuntime>>,
@@ -1635,6 +1639,7 @@ impl FieldState {
             FieldCall::SeaPlace(place) => map_fx::set_sea(self, map_fx::SEA_PLACE, &place),
             FieldCall::SeaTurn(turn) => map_fx::set_sea(self, map_fx::SEA_TURN, &turn),
             FieldCall::SeaFlow(flow) => map_fx::set_sea_flow(self, flow),
+            FieldCall::SeaMatrix(matrix) => self.sea_matrix = matrix,
             FieldCall::PageSwitch(page) => {
                 self.page_switch.0 = 2;
                 self.page_switch.2 = page as i8;
@@ -4697,6 +4702,7 @@ impl Event {
             self.state.second_view_frame();
             self.battle_characters_step();
             ship_spray::frame(&mut self.state, &self.vm.memory.global[0]);
+            airship_sea::frame(&mut self.state, &self.vm.memory.global[0]);
             self.state.point_light_bodies();
             self.state.map_animations();
             self.state.distortion.render();
@@ -4910,6 +4916,7 @@ impl Event {
             // The background's objects: the stadium's special shot.
             blitz_shot::frame(st);
             ship_spray::frame(st, &self.vm.memory.global[0]);
+            airship_sea::frame(st, &self.vm.memory.global[0]);
             if let Some(t) = &mut st.layer_animations {
                 let scene = st.pre_bg.current;
                 for (i, l) in st.pre_bg.remaster.iter().enumerate() {
@@ -6848,6 +6855,7 @@ impl FieldState {
         self.map_effects = map_fx::MapEffects::from_map_package(&d);
         self.special_shot = None;
         self.ship_spray = ship_spray::ShipSpray::New;
+        self.airship_sea = airship_sea::AirshipSea::New;
         self.map_runtime = map_fx::MapRuntime::new(&d).map(Box::new);
         if self.game == Some(Game::Ffx2) {
             self.map_effects_waiting = self.map_runtime.take().is_some();
@@ -6903,6 +6911,7 @@ impl FieldState {
         self.map_effects = m.effects;
         self.special_shot = None;
         self.ship_spray = ship_spray::ShipSpray::New;
+        self.airship_sea = airship_sea::AirshipSea::New;
         self.map_runtime = m.runtime;
         self.map_display = m.display;
         self.map_objects = m.objects;

@@ -9,9 +9,8 @@ use super::map_fx::{self, FLAG_10, MapEffects, SEA_PLACE, SEA_TURN};
 use crate::chr::elements::{IDENTITY, Mat, mul};
 use crate::et::ops::turn;
 
-/// The map's number (the save image's +4), and its battle's label.
+/// The map's number.
 const SHIP_MAP: u16 = 0x61;
-const SHIP_BATTLE: u32 = 0x61_0000;
 /// Sin's fin (m113).
 const FIN_MODEL: u16 = 0x1071;
 
@@ -84,18 +83,23 @@ pub enum ShipSpray {
     Running(Option<[Side; 2]>),
 }
 
+/// 921ba0: which map's background object the module makes: the running battle's label (the three stages' own first
+/// formations, else none), or the event's map number (the save image's +4).
+pub(super) fn background_label(g: &FieldState, image: &[u8]) -> Option<u16> {
+    let battle = g.battle.filter(|b| b.1).and_then(|(b, _)| {
+        let area = g.encounters.as_ref()?.areas.get(b.area)?;
+        Some((area.id, b.formation_id))
+    });
+    match battle {
+        Some((area, formation)) => (formation == 0 && matches!(area, 0x61 | 0x235 | 0x236)).then_some(area),
+        None => image.get(4..6).map(|b| u16::from_le_bytes([b[0], b[1]])),
+    }
+}
+
 /// The background's step (91a8c0): the object made once after the map's load, then its frame.
 pub fn frame(g: &mut FieldState, image: &[u8]) {
     if g.ship_spray == ShipSpray::New {
-        // 921ba0: the running battle's label, else the event's map number.
-        let label = g.battle.filter(|b| b.1).and_then(|(b, _)| {
-            let area = g.encounters.as_ref()?.areas.get(b.area)?;
-            Some(u32::from(area.id) << 16 | u32::from(b.formation_id))
-        });
-        let here = match label {
-            Some(label) => label == SHIP_BATTLE,
-            None => image.get(4..6).map(|b| u16::from_le_bytes([b[0], b[1]])) == Some(SHIP_MAP),
-        };
+        let here = background_label(g, image) == Some(SHIP_MAP);
         g.ship_spray = if here { ShipSpray::Made } else { ShipSpray::None };
     }
     match g.ship_spray {

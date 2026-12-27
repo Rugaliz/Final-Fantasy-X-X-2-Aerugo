@@ -233,6 +233,9 @@ pub struct Keyframes {
     /// Per display object, where it stands (+0x687ec: its rest place until a position track or a binding moves
     /// it); a type-8 track's offset is from here.
     places: Vec<Option<[f32; 4]>>,
+    /// Per display object, a matrix given whole (yiSetMatrixDObj 90a520) until its place or turn is set again; only
+    /// what is bound to the object reads it.
+    given: Vec<Option<crate::chr::elements::Mat>>,
     /// Per texture animation slot: the frame the keyframes last picked.
     pub texture_frames: Vec<Option<u32>>,
     /// The slots whose frame the keyframes set on the last update (passed on to the remaster's animations).
@@ -250,6 +253,7 @@ impl Keyframes {
             count: 0,
             poses: vec![ObjectPose::default(); objects.objects.len()],
             places: vec![None; objects.objects.len()],
+            given: vec![None; objects.objects.len()],
             texture_frames: vec![None; objects.texture_slots.len()],
             texture_frames_set: vec![false; objects.texture_slots.len()],
             texture_frames_pending: vec![false; objects.texture_slots.len()],
@@ -287,7 +291,15 @@ impl Keyframes {
                 pose.position = Some(position);
                 self.places[i] = Some(position);
                 pose.rotation = Some((rotation, o.rotation_order));
+                self.given[i] = None;
             }
+        }
+    }
+
+    /// yiSetMatrixDObj (90a520).
+    pub fn give_matrix(&mut self, object: usize, matrix: crate::chr::elements::Mat) {
+        if let Some(given) = self.given.get_mut(object) {
+            *given = Some(matrix);
         }
     }
 
@@ -296,6 +308,9 @@ impl Keyframes {
     pub fn matrix(&self, objects: &MapObjects, object: usize) -> Option<crate::chr::elements::Mat> {
         use crate::chr::elements::{IDENTITY, rot_x, rot_y, rot_z};
         let o = objects.objects.get(object)?;
+        if let Some(given) = self.given.get(object).copied().flatten() {
+            return Some(given);
+        }
         let pose = self.poses.get(object).copied().unwrap_or_default();
         let (angles, order) = pose.rotation.unwrap_or((o.rotation, o.rotation_order));
         let axes: &[u8] = match order {
@@ -463,6 +478,7 @@ impl Keyframes {
                     let mut p = vec4(k, t);
                     p[3] = 1.0;
                     self.poses[target].position = Some(p);
+                    self.given[target] = None;
                     self.places[target] = Some(p);
                     self.advance(objects, i, clock);
                 }
@@ -471,6 +487,7 @@ impl Keyframes {
                     r[3] = 1.0;
                     let order = objects.objects[target].rotation_order;
                     self.poses[target].rotation = Some((r, order));
+                    self.given[target] = None;
                     self.advance(objects, i, clock);
                 }
                 (2, Some(k)) if target < self.poses.len() => {
@@ -493,6 +510,7 @@ impl Keyframes {
                         let o = &objects.objects[target];
                         let [x, y, z] = k.rotation;
                         self.poses[target].rotation = Some(([x, y, z, 1.0], o.rotation_order));
+                        self.given[target] = None;
                         let base = self.places[target].unwrap_or(o.position);
                         let [dx, dy, dz] = k.offset;
                         self.poses[target].position = Some([base[0] + dx, base[1] + dy, base[2] + dz, 1.0]);

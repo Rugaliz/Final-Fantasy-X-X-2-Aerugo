@@ -1340,7 +1340,7 @@ impl EffectApi for BattleEngine<'_> {
         // Ch_ElemGetPos (833d10) without a vector: the place of the world matrix times the element's (past the
         // last element the world's own).
         let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
-        let f = body.frame.as_ref()?;
+        let Some(f) = body.frame.as_ref() else { return Some([0.0; 3]) };
         let e = element as usize;
         let m = crate::chr::elements::element_matrix(&f.world, &f.elems, e, body_listed(body, e))
             .unwrap_or(f.world);
@@ -1391,7 +1391,7 @@ impl EffectApi for BattleEngine<'_> {
     }
     fn element_base(&self, handle: u32, element: u32) -> Option<crate::chr::elements::Mat> {
         let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
-        let f = body.frame.as_ref()?;
+        let Some(f) = body.frame.as_ref() else { return Some(crate::chr::elements::IDENTITY) };
         let e = element as usize;
         let mut m = *f.elems.get(e)?;
         if body_listed(body, e) {
@@ -1431,7 +1431,8 @@ impl EffectApi for BattleEngine<'_> {
     }
     fn chr_root(&self, handle: u32) -> Option<crate::chr::elements::Mat> {
         let body = handle_slot(handle).and_then(|s| self.b.bodies.get(s))?;
-        body.frame.as_ref().map(|f| f.world)
+        // A body no batch has posed yet keeps the unit matrices it was allocated with (828b60).
+        Some(body.frame.as_ref().map_or(crate::chr::elements::IDENTITY, |f| f.world))
     }
     fn set_shade_effect(&mut self, handle: u32, rgb: [f32; 3]) {
         let Some(body) = handle_slot(handle).and_then(|s| self.b.bodies.get_mut(s)) else { return };
