@@ -73,7 +73,8 @@ mod machines;
 mod magus_summon;
 mod meteor;
 pub mod meteor_strike;
-pub mod monster_moves;
+pub mod mind_blast;
+mod monster_moves;
 mod one_part;
 pub mod overdrives;
 mod own_commands;
@@ -1026,6 +1027,10 @@ pub enum RenderCall {
     Flash(vfx::Flash),
     /// The frame copied at this point of the effects' draws, for their textures of it (0xec4).
     CopyFrame,
+    /// The frame kept aside at this point of the effects' draws (0xe20 with 0, 2), and what is kept put where their textures of
+    /// the frame are (2, 1).
+    KeepFrame,
+    ShowKeptFrame,
     Environment(Box<EnvironmentDraw>),
     ScrollModel(Box<ScrollModelDraw>),
     /// The drops of a rain.

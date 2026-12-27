@@ -4401,10 +4401,14 @@ pub fn run(
 
 /// a69de0: the drawing words (+8, +0xc) of a model's batches (not for magics 0x94, 0x239 and 0xd0).
 fn model_words(machine: &Machine, m: &mut Space, model: u32, words: [u32; 2]) {
-    const VERTEX_SIZES: [u32; 8] = [20, 28, 32, 40, 24, 32, 40, 48];
-    if matches!(machine.magic, 0x94 | 0x239 | 0xd0) {
-        return;
+    if !matches!(machine.magic, 0x94 | 0x239 | 0xd0) {
+        batch_words(m, model, words);
     }
+}
+
+/// The drawing words of a model's batches.
+pub(crate) fn batch_words(m: &mut Space, model: u32, words: [u32; 2]) {
+    const VERTEX_SIZES: [u32; 8] = [20, 28, 32, 40, 24, 32, 40, 48];
     let mut at = model + 0x20;
     while m.u8(at + 1) != 0xff {
         m.set_u32(at + 8, words[0]);

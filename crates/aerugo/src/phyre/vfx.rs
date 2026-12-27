@@ -14,7 +14,7 @@ use aerugo_gfx::game::{
     TargetRef, VertexBinding,
 };
 use aerugo_gfx::{Renderer, TexFormat, TextureDesc, TextureHandle};
-use aerugo_sim::ppp::vfx::{Depth, Flash, Mesh, SortMode, ZCorrection, draw_order};
+use aerugo_sim::ppp::vfx::{Depth, Flash, FrameEvent, Mesh, SortMode, ZCorrection, draw_order};
 use aerugo_vfs::Vfs;
 use glam::{Mat4, Vec4};
 
@@ -49,7 +49,7 @@ pub struct EffectOps {
     /// The effects, in order.
     pub effects: Vec<GameOp>,
     /// Where among them the frame is copied for those after to show.
-    pub frame_copies: Vec<usize>,
+    pub frame_copies: Vec<(usize, FrameEvent)>,
     /// Whether one of them shows the frame as it stands before them all.
     pub shows_frame_before: bool,
     /// The distortions, drawn after them, and which frame they show (none asked this frame).
@@ -351,8 +351,8 @@ impl VfxRenderer {
         for i in draw_order(&keys, sort) {
             let mesh = &meshes[i];
             if let Some(event) = mesh.frame_event {
-                if event == aerugo_sim::ppp::vfx::FrameEvent::Copy {
-                    out.frame_copies.push(out.effects.len());
+                if event != FrameEvent::Sync {
+                    out.frame_copies.push((out.effects.len(), event));
                 }
                 continue;
             }

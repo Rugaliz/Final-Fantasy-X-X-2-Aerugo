@@ -277,6 +277,9 @@ pub enum FrameEvent {
     Sync,
     /// The frame as it stands is copied: the frame the effects' textures show from here on (VFX draw event 1, 6568a0).
     Copy,
+    /// The frame as it stands is kept aside (its buffer 2); what is kept becomes the frame the textures show.
+    Keep,
+    ShowKept,
 }
 
 /// A frame event at this place among the frame's unsorted effects.

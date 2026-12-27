@@ -206,6 +206,14 @@ impl ShapeEntries {
                 vfx.push(crate::ppp::vfx::frame_event(crate::ppp::vfx::FrameEvent::Copy));
                 return;
             }
+            RenderCall::KeepFrame => {
+                vfx.push(crate::ppp::vfx::frame_event(crate::ppp::vfx::FrameEvent::Keep));
+                return;
+            }
+            RenderCall::ShowKeptFrame => {
+                vfx.push(crate::ppp::vfx::frame_event(crate::ppp::vfx::FrameEvent::ShowKept));
+                return;
+            }
             RenderCall::Ripple(d) => {
                 vfx.push(crate::ppp::vfx::ripple(d));
                 return;

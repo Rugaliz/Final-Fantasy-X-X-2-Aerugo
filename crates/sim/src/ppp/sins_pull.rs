@@ -122,7 +122,7 @@ impl PullStep {
 }
 
 /// 705db0: the inverse of a rigid matrix (its turn transposed, its place turned back and negated).
-fn rigid_inverse(m: &[f32; 16]) -> [f32; 16] {
+pub(super) fn rigid_inverse(m: &[f32; 16]) -> [f32; 16] {
     let mut o = [0.0f32; 16];
     o[12] = -(m[13] * m[1] + m[12] * m[0] + m[14] * m[2]);
     o[13] = -(m[6] * m[14] + m[4] * m[12] + m[5] * m[13]);

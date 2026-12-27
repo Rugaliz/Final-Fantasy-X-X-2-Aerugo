@@ -453,8 +453,10 @@ pub enum Job {
     VanishScript,
     /// 0431's.
     Kozuka(super::kozuka::KozukaJob),
-    /// 0269's and 0380's ([`super::machines`]).
+    /// 0269's, 0270's and 0380's ([`super::machines`]).
     Machine(super::machines::MachineJob),
+    /// 0352's ([`super::mind_blast`]).
+    Mind(super::mind_blast::MindJob),
     Wakizashi(super::wakizashi::WakizashiJob),
     /// Zanmato's ([`super::zanmato`]).
     Zanmato(super::zanmato::ZanmatoJob),
@@ -583,6 +585,7 @@ pub enum Callback {
     KnifeStrikes,
     /// 0380's ([`super::machines`]).
     Machine(super::machines::MachineCall),
+    Mind(super::mind_blast::MindCall),
     BodyBright,
     BodyAway,
     BodyHidden,
@@ -1495,6 +1498,7 @@ impl Effect {
                 Job::DiamondShards => e.diamond_shards_fly(t, h),
                 Job::Kozuka(j) => e.kozuka_job(t, h, j),
                 Job::Machine(j) => e.machine_job(t, h, task, j),
+                Job::Mind(j) => e.mind_job(t, h, j),
                 Job::Wakizashi(j) => e.wakizashi_job(t, h, j),
                 Job::Zanmato(j) => e.zanmato_job(t, h, j),
                 Job::VanishScript => {
@@ -1789,6 +1793,7 @@ impl Effect {
             | Callback::VenomDrop
             | Callback::GroundMark(_)
             | Callback::Machine(_)
+            | Callback::Mind(_)
             | Callback::Smoke
             | Callback::Hellfire(_)
             | Callback::CircleSink

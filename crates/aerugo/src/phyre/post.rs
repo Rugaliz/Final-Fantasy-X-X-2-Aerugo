@@ -26,6 +26,7 @@ use aerugo_gfx::game::{
 use aerugo_sim::et::broken_screen::BrokenScreen;
 use aerugo_sim::et::draw::RadialBlur;
 use aerugo_sim::et::radial_lines::{Layer, RadialLines};
+use aerugo_sim::ppp::vfx::FrameEvent;
 use aerugo_vfs::Vfs;
 
 use super::model::d3d_sampler;
@@ -137,8 +138,9 @@ struct Targets {
     /// The accumulation's history, and where a smooth motion blur makes the next one.
     history: TargetHandle,
     next_history: TargetHandle,
-    /// The copy of the frame the distortions show.
+    /// The copy of the frame the distortions show, and the frame an effect keeps aside.
     frame_copy: TargetHandle,
+    kept_frame: TargetHandle,
     /// The water's: the scene's copy it refracts (the manager's +0xa4 target), and its mask (+0x9c: drawn
     /// with the scene's depth, then resolved).
     water_copy: TargetHandle,
@@ -274,6 +276,7 @@ impl PostChain {
                 old.history,
                 old.next_history,
                 old.frame_copy,
+                old.kept_frame,
                 old.water_copy,
                 old.water_mask,
                 old.water_mask_ms,
@@ -321,6 +324,7 @@ impl PostChain {
             history: make(w, h, 10)?,
             next_history: make(w, h, 10)?,
             frame_copy: make(w, h, picture)?,
+            kept_frame: make(w, h, picture)?,
             water_copy: make(w, h, picture)?,
             water_mask: make(w, h, 28)?,
             water_mask_ms,
@@ -1512,13 +1516,23 @@ impl PostChain {
             let shown = effects.frame_shown.unwrap_or(self.frame_shown);
             let copies = shown <= 4 && s.accumulation_blend.is_none();
             let mut done = 0;
-            let before = effects.shows_frame_before.then_some((0, true));
-            let among = std::mem::take(&mut effects.frame_copies).into_iter().map(|at| (at, copies));
-            for (at, copies) in before.into_iter().chain(among) {
+            let before = effects.shows_frame_before.then_some((0, FrameEvent::Copy, true));
+            // (A frame is kept aside in any case.)
+            let among = std::mem::take(&mut effects.frame_copies)
+                .into_iter()
+                .map(|(at, event)| (at, event, copies || event == FrameEvent::Keep));
+            for (at, event, copies) in before.into_iter().chain(among) {
                 ops.extend(effects.effects.drain(..at - done));
                 done = at;
                 if copies {
-                    ops.push(resolve(color, t.resolved));
+                    let (from, to) = match event {
+                        FrameEvent::Keep => (t.resolved, t.kept_frame),
+                        FrameEvent::ShowKept => (t.kept_frame, t.frame_copy),
+                        FrameEvent::Copy | FrameEvent::Sync => (t.resolved, t.frame_copy),
+                    };
+                    if event != FrameEvent::ShowKept {
+                        ops.push(resolve(color, t.resolved));
+                    }
                     // (Its colours alone: opaque whatever was drawn.)
                     self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
                     self.set("copy", "ColorScale", floats(&[1.0; 4]));
@@ -1530,8 +1544,8 @@ impl PostChain {
                         "copybuffer",
                         "CopyRGBBufferWithAlphaBlend",
                         "copy",
-                        &[("ColorBuffer", tex(t.resolved))],
-                        TargetRef::Target(t.frame_copy),
+                        &[("ColorBuffer", tex(from))],
+                        TargetRef::Target(to),
                         None,
                         full,
                         Shape::Triangle,
