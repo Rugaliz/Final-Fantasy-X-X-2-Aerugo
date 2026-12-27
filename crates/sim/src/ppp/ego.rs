@@ -305,7 +305,7 @@ pub fn layout(magic: u32) -> Option<(EgoLayout, super::driver::Layout)> {
         ),
         _ => {
             let row = super::ego_layouts::EGO_GLOBALS.iter().find(|f| f.0 == magic)?.1?;
-            match super::ego_foes::task_of(magic) {
+            match super::ego_foes::task_of(magic).or_else(|| super::ego_moves::task_of(magic)) {
                 Some((task, job)) => EgoFile { task, job, ..row },
                 None => row,
             }
@@ -368,11 +368,13 @@ pub struct Ego {
     pub orgs: Vec<(u32, u32)>,
     /// The mesh Energy Ray's beam meets (a big body's).
     pub hit_mesh: Option<Box<super::energy_ray::HitMesh>>,
+    /// Where the render calls of the frame's end start, when some of its parts are drawn there.
+    pub finals_from: Option<usize>,
 }
 
 impl Ego {
     pub fn new(layout: EgoLayout) -> Ego {
-        Ego { layout, gaps: Vec::new(), group: 0, orgs: Vec::new(), hit_mesh: None }
+        Ego { layout, gaps: Vec::new(), group: 0, orgs: Vec::new(), hit_mesh: None, finals_from: None }
     }
 }
 
@@ -997,14 +999,18 @@ impl Ctx<'_, '_, '_> {
                     super::ego_camera::run(self, n, w.frame);
                 }
             }
-            Class::ThTgt if matches!(self.eg.layout.magic, 70 | 155 | 164 | 387 | 578 | 609 | 613 | 649) => {
+            Class::ThTgt
+                if matches!(self.eg.layout.magic, 70 | 155 | 164 | 173 | 387 | 578 | 609 | 613 | 649) =>
+            {
                 if self.children_first(w) {
                     super::ego_threads::aim_run(self, n, w.frame);
                 }
             }
-            Class::ThCst if matches!(self.eg.layout.magic, 70 | 155 | 164 | 387 | 578 | 609 | 613 | 649) => {
+            Class::ThCst
+                if matches!(self.eg.layout.magic, 70 | 155 | 164 | 173 | 387 | 578 | 609 | 613 | 649) =>
+            {
                 if self.children_first(w) {
-                    super::ego_threads::cast_run(self, n);
+                    super::ego_threads::cast_run(self, n, w.frame);
                 }
             }
             Class::ChrOvr if matches!(self.eg.layout.magic, 578 | 649) => {
@@ -1055,6 +1061,8 @@ impl Ctx<'_, '_, '_> {
             }
             Class::ChrDraw => super::ego_foes::characters_draw(self, w),
             Class::NdPart => self.part_run(w),
+            // (Drawn at the frame's end: [`Ctx::last_parts_run`].)
+            Class::WotPart => _ = self.children_first(w),
             Class::NdPartL if self.eg.layout.magic == 203 => self.lit_part_run(w),
             Class::Se => self.se_run(w),
             Class::BgAmb => self.ambient_run(w),
@@ -2055,6 +2063,34 @@ impl Ctx<'_, '_, '_> {
             self.set_u16(n + 0xe4, left.wrapping_sub(1) as u16);
         }
         self.part_step(n, 0);
+    }
+
+    /// EgoWotPart's construction (100065a0 in 0424): a part of the group's record `index` under the second root, which a
+    /// callback of the frame's end draws.
+    pub(super) fn last_part_init(&mut self, n: u32, place: u32, index: u32) {
+        let (f, group) = (self.eg.layout.file, self.eg.group);
+        self.part_init(n, f.roots[1], place, group, f.env, index);
+        let class = self.descriptor(Class::WotPart);
+        self.set_u32(n + node::CLASS, class);
+        self.set_u32(n + 0xf8, 0);
+    }
+
+    /// 10006720 in 0424 (list 0x40 of the frame's end): the second root's EgoWotParts, each over the depth cleared before it.
+    pub(super) fn last_parts_run(&mut self) {
+        self.eg.finals_from = None;
+        let root = self.eg.layout.file.roots[1];
+        let mut n = self.u32(root + node::LAST);
+        while n != root && n != 0 {
+            let next = self.u32(n + node::NEXT);
+            if self.class(n) == Some(Class::WotPart) && self.u32(n + 0xe8) & 2 == 0 {
+                self.eg.finals_from.get_or_insert(self.e.render.len());
+                if let Some(depth) = self.h.api.as_deref_mut().and_then(|api| api.depth_clear(0, false)) {
+                    self.e.render.push(super::RenderCall::DepthClear(depth));
+                }
+                self.part_step(n, 0);
+            }
+            n = next;
+        }
     }
 
     /// The rest of a part's run: `by` 0x10 for an EgoNdPartL, whose fields past its value lie that much further on.

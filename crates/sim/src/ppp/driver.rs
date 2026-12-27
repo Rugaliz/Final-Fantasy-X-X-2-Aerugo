@@ -1395,7 +1395,8 @@ impl Effect {
     /// Where the render calls of its callback of the frame's end start, when only some of its calls are that
     /// callback's.
     pub fn finals_from(&self) -> Option<usize> {
-        self.route.as_ref().and_then(|r| r.finals_from())
+        let ego = || self.ego.as_ref().and_then(|e| e.finals_from);
+        self.route.as_ref().and_then(|r| r.finals_from()).or_else(ego)
     }
 
     /// Whether its engine calls need the engine itself (the effect API), not only the bodies.

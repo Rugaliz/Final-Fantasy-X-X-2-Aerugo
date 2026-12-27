@@ -1872,7 +1872,14 @@ pub fn frame_draw(g: &mut FieldState) {
         let mut alpha_scale = g.vfx_alpha_scale;
         let vfx = std::sync::Arc::make_mut(&mut g.vfx);
         let first = vfx.len();
-        p.shape_entries.draws(vfx, &p.space, &p.render, &scene, &textures, &mut alpha_scale);
+        let (entry, finals) =
+            p.render.split_at(p.finals_from().unwrap_or(p.render.len()).min(p.render.len()));
+        p.shape_entries.draws(vfx, &p.space, entry, &scene, &textures, &mut alpha_scale);
+        if !finals.is_empty() {
+            let first = vfx.len();
+            p.shape_entries.draws(vfx, &p.space, finals, &scene, &textures, &mut alpha_scale);
+            vfx[first..].iter_mut().for_each(|m| m.finals = true);
+        }
         if p.draws_in_finals() {
             vfx[first..].iter_mut().for_each(|m| m.finals = true);
         }

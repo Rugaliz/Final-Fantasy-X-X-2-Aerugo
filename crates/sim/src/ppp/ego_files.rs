@@ -197,6 +197,7 @@ impl Ctx<'_, '_, '_> {
                 api.effect_done(id);
             }
         }
+        self.last_parts_run();
     }
 
     /// Ch_SetOrgMatrix keeps a pointer into the file's memory: the bodies read the matrix as it now is.
@@ -847,7 +848,7 @@ pub fn job(c: &mut Ctx, job: u32, task: u32, data: u32) {
     if c.eg.layout.dll == super::ego::Dll::FoeEnd && super::ego_events::job(c, job, task, data) {
         return;
     }
-    if super::ego_foes::job(c, job, task, data) {
+    if super::ego_foes::job(c, job, task, data) || super::ego_moves::job(c, job, task, data) {
         return;
     }
     if c.eg.layout.dll == super::ego::Dll::Throw {
@@ -1619,7 +1620,9 @@ pub fn burst_f_values(magic: u32) -> Option<JobBurstF> {
 
 /// The files whose job is ported on its own (one file of its shape).
 pub fn own_job(magic: u32) -> bool {
-    super::ego_foes::task_of(magic).is_some() || matches!(magic, 144 | 257 | 262 | 263 | 295 | 333 | 343)
+    super::ego_foes::task_of(magic).is_some()
+        || super::ego_moves::task_of(magic).is_some()
+        || matches!(magic, 144 | 257 | 262 | 263 | 295 | 333 | 343)
 }
 
 // 0257 (Geosgaeno's Death).

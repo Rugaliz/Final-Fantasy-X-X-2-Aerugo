@@ -91,6 +91,32 @@ pub fn cast_init(c: &mut Ctx, n: u32, nodes: CastNodes, [threads, points]: [u8; 
     c.set_u8(n + cast::SENDS, 1);
 }
 
+/// Threads that several emitters take from (0xa90): so many, of so many points.
+pub fn pool_init(c: &mut Ctx, pool: u32, [threads, points]: [u8; 2]) {
+    c.threads_with(|r| threads::pool_make(r, pool, threads, points));
+}
+
+/// An EgoThCst of 0173's (10005f70), whose threads leave the way angles say: the node they leave from, the angles, their target,
+/// the pool (made before), their values. They follow where it goes, and one is to be sent.
+pub fn angled_cast_init(c: &mut Ctx, n: u32, [from, angles, target, pool, values]: [u32; 5]) {
+    let root = c.eg.layout.file.roots[0];
+    c.node_init(n, Class::ThCst, root);
+    for (at, v) in [
+        (cast::TARGET, target),
+        (cast::FROM, from),
+        (cast::BY, angles),
+        (cast::POOL, pool),
+        (cast::VALUES, values),
+    ] {
+        c.set_u32(n + at, v);
+    }
+    c.set_vec(n + cast::COLOUR, [1.0; 4]);
+    let emitter = emitter(c, n);
+    c.threads_with(|r| threads::emitter_init(r, emitter));
+    c.set_u8(n + cast::FLAGS, 0x10);
+    c.set_u8(n + cast::SENDS, 1);
+}
+
 /// Whether an EgoThCst sends a thread out as it runs next.
 pub fn cast_sends(c: &mut Ctx, n: u32, sends: bool) {
     c.set_u8(n + cast::SENDS, u8::from(sends));
@@ -146,10 +172,22 @@ pub fn aim_run(c: &mut Ctx, n: u32, frame: u8) {
 
 /// EgoThCst's run (10006540), its children run: a thread sent out if one is to be; its threads step (not while the frames are
 /// held) and are drawn.
-pub fn cast_run(c: &mut Ctx, n: u32) {
-    let by = c.vec(c.u32(n + cast::BY) + mat::WORLD + 0x20);
-    let heading = super::rcef::vu0_normalize(by.map(|v| v * -1.0));
-    let heading = [heading[0], heading[1], heading[2], 1.0];
+pub fn cast_run(c: &mut Ctx, n: u32, frame: u8) {
+    let by = c.u32(n + cast::BY);
+    let heading = if c.class(by) == Some(Class::ChrAng) {
+        // (10006000 in 0173: its three nodes run first.)
+        for at in [cast::FROM, cast::BY, cast::TARGET] {
+            let node = c.u32(n + at);
+            c.run_node(node, frame);
+        }
+        let angles = std::array::from_fn(|k| c.u32(by + node::VALUE + 4 * k as u32));
+        let turned = super::ego::turn(0, angles).unwrap_or(crate::chr::elements::IDENTITY);
+        crate::chr::elements::apply4(&turned, [0.0, 0.0, -1.0, 1.0])
+    } else {
+        let by = c.vec(by + mat::WORLD + 0x20);
+        let heading = super::rcef::vu0_normalize(by.map(|v| v * -1.0));
+        [heading[0], heading[1], heading[2], 1.0]
+    };
     let from = c.vec(c.u32(n + cast::FROM) + node::VALUE);
     let emitter = emitter(c, n);
     let sends = c.u8(n + cast::SENDS);

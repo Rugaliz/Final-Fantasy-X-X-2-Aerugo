@@ -35,6 +35,7 @@ mod ego_events;
 pub mod ego_files;
 mod ego_foes;
 pub mod ego_layouts;
+mod ego_moves;
 mod ego_threads;
 mod ego_walk;
 pub mod energy_ray;

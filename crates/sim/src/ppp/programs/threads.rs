@@ -638,11 +638,21 @@ pub struct Cast {
     pub target: u32,
 }
 
+/// 764bb0: a pool of `threads` threads of `points` points, all free.
+pub fn pool_make(r: &mut Run, pool: u32, threads: u8, points: u8) {
+    pool_lay(r, pool, threads, points);
+}
+
+/// 764800: an emitter with no thread out yet and no flags.
+pub fn emitter_init(r: &mut Run, c: Cast) {
+    r.m.set_u32(c.threads + emitter::THREADS, 0);
+    r.m.set_u8(c.threads + emitter::FLAGS, 0);
+}
+
 /// 764bb0 and 764800: `threads` threads of `points` points for it, none sent out yet, no flags.
 pub fn cast_init(r: &mut Run, c: Cast, threads: u8, points: u8) {
     pool_lay(r, c.pool, threads, points);
-    r.m.set_u32(c.threads + emitter::THREADS, 0);
-    r.m.set_u8(c.threads + emitter::FLAGS, 0);
+    emitter_init(r, c);
 }
 
 /// Its thread sent out (7644d0).
