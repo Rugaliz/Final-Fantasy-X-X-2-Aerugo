@@ -973,8 +973,10 @@ pub struct View {
 /// Moves longer than these in one tick are jumps (teleports, camera cuts) and are not blended.
 const ACTOR_JUMP: f32 = 30.0;
 const CAMERA_JUMP: f32 = 60.0;
-/// A camera that turns more than this (radians) in one tick has cut.
+/// A camera that turns more than this (radians) in one tick has cut, unless it swings: it turned nearly as much the tick
+/// before (a camera close to what it goes round), and no more than the second.
 const CAMERA_TURN: f32 = 0.26;
+const CAMERA_SWING: f32 = 0.7;
 
 /// A joint's values (rotation in turns, translation, scale) between two, the rotation the short way round.
 fn blend_joint(a: [f32; 9], b: [f32; 9], t: f32) -> [f32; 9] {
@@ -1081,14 +1083,19 @@ impl View {
         }
     }
 
-    /// Whether the camera cut between the two views (it jumped, or turned faster than a pan does).
-    pub fn cut_from(&self, prev: &View) -> bool {
-        let (Some(e0), Some(f0), Some(e1), Some(f1)) = (prev.eye, prev.focus, self.eye, self.focus) else {
-            return false;
-        };
+    /// How far the camera turned from `prev` (radians), and how far it went.
+    pub fn camera_from(&self, prev: &View) -> Option<(f32, f32)> {
         let v = glam::Vec3::from;
-        let turned = (v(f0) - v(e0)).angle_between(v(f1) - v(e1));
-        (v(e1) - v(e0)).length() > CAMERA_JUMP || turned > CAMERA_TURN
+        let (e0, f0, e1, f1) = (v(prev.eye?), v(prev.focus?), v(self.eye?), v(self.focus?));
+        Some(((f0 - e0).angle_between(f1 - e1), (e1 - e0).length()))
+    }
+
+    /// Whether the camera cut between the two views (it jumped, or turned faster than a pan does); `before`: how far it
+    /// turned the tick before.
+    pub fn cut_from(&self, prev: &View, before: f32) -> bool {
+        let Some((turned, went)) = self.camera_from(prev) else { return false };
+        let swings = turned <= CAMERA_SWING && turned <= before * 1.5 + 0.02;
+        went > CAMERA_JUMP || turned > CAMERA_TURN && !swings
     }
 
     /// This view drawn `alpha` of the way from `prev` (1: as it is).
@@ -1128,6 +1135,21 @@ mod view_tests {
         assert_eq!(v.actors[0], ([0.5, 0.0, 0.0], 0.25));
         assert_eq!(v.actors[1].0, [100.0, 0.0, 0.0]);
         assert_eq!(v.eye, Some([2.5, 0.0, 0.0]));
+    }
+
+    /// A camera close to a player it goes round turns fast, a little more each tick: that is no cut; the same turn out of
+    /// nothing is one.
+    #[test]
+    fn a_swing_is_no_cut() {
+        let at = |turn: f32| View {
+            actors: Vec::new(),
+            eye: Some([0.0; 3]),
+            focus: Some([15.0 * turn.cos(), 0.0, 15.0 * turn.sin()]),
+        };
+        assert!(!at(0.287).cut_from(&at(0.0), 0.243));
+        assert!(at(0.287).cut_from(&at(0.0), 0.01));
+        assert!(at(0.9).cut_from(&at(0.0), 0.8));
+        assert!(!at(0.2).cut_from(&at(0.0), 0.0));
     }
 }
 

@@ -183,6 +183,8 @@ pub struct FieldView {
     alpha: f32,
     /// The snapshot of the tick before the current one (what the draw blends from).
     previous: Option<Arc<crate::snapshot::FrameSnapshot>>,
+    /// How far the camera turned in the tick before the current one and in it (0 for a cut), and which tick that is.
+    camera_turns: (u64, f32, f32),
     orbit: OrbitCamera,
     follow_player: bool,
     camera_mode: CameraMode,
@@ -504,6 +506,7 @@ impl FieldView {
             cancel: false,
             last_stick: [0.0, 0.0],
             kept_renderer: None,
+            camera_turns: (0, 0.0, 0.0),
             sim_thread: std::env::var_os("AERUGO_SIM_THREAD").is_some(),
             stepper: None,
             play_speed: 1,
@@ -2754,9 +2757,22 @@ impl FieldView {
         self.picture.1 += (took - self.picture.1) * 0.2;
         let glide = (smooth && self.turbo.is_none()).then_some(self.picture.1);
         let alpha = if smooth { self.alpha } else { 1.0 };
-        let previous =
-            self.previous.as_ref().filter(|p| alpha < 1.0 && !frame_snapshot.view.cut_from(&p.view));
+        if self.camera_turns.0 != self.steps_run {
+            let view = &frame_snapshot.view;
+            let before = self.camera_turns.2;
+            let turned = self.previous.as_ref().filter(|p| !view.cut_from(&p.view, before));
+            let turned = turned.and_then(|p| view.camera_from(&p.view)).map_or(0.0, |c| c.0);
+            self.camera_turns = (self.steps_run, before, turned);
+        }
+        let turned_before = self.camera_turns.1;
+        let previous = self
+            .previous
+            .as_ref()
+            .filter(|p| alpha < 1.0 && !frame_snapshot.view.cut_from(&p.view, turned_before));
         let mut view = frame_snapshot.view.clone().blended_from(previous.map(|p| &p.view), alpha);
+        aerugo_gfx::watch::say(0, self.steps_run as u32);
+        aerugo_gfx::watch::say(1, (alpha * 1000.0) as u32);
+        aerugo_gfx::watch::say(2, u32::from(previous.is_some()));
         // (RUST_LOG=smooth=trace: each drawn picture's share of the step and where its camera is.)
         log::trace!(
             target: "smooth",

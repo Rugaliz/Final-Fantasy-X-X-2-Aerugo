@@ -13,6 +13,8 @@ type Mat = [f32; 16];
 const JUMP: f32 = 60.0;
 /// An effect that turns more than this (radians) in one step does not spin: it shows another turn each step.
 const EFFECT_TURN: f32 = 1.2;
+/// An effect that took over from one just gone is no farther from it than this.
+const TAKEN_OVER: f32 = 20.0;
 /// A map object's angle that changes more than this in one step was set anew.
 const OBJECT_TURN: f32 = 1.0;
 /// A texture that moves more than this in one step shows another picture, rather than scrolling.
@@ -89,7 +91,9 @@ pub fn objects(prev: &[ObjectPose], cur: &[ObjectPose], t: f32) -> Vec<ObjectPos
     out
 }
 
-/// The effects `t` of the way from `prev`: each thing that was already drawn a step ago.
+/// The effects `t` of the way from `prev`: each thing that was already drawn a step ago. An effect that plays over and over
+/// begins as a new thing each time (the haze before the camera in the Blitzball sphere, every 60 steps); what hangs on the
+/// camera then still has to go with it, so the new one is moved as a whole from where the one that has just gone was.
 pub fn effects(prev: &[Mesh], cur: &[Mesh], t: f32) -> Vec<Mesh> {
     // (A thing's meshes are told apart by their shader, then by their order.)
     type Key = (u64, u32, u32, usize);
@@ -103,17 +107,48 @@ pub fn effects(prev: &[Mesh], cur: &[Mesh], t: f32) -> Vec<Mesh> {
         })
     }
     let before: HashMap<Key, &Mesh> = keyed(prev).collect();
+    let lives: std::collections::HashSet<u64> = cur.iter().map(|m| m.life).collect();
+    let mut gone: HashMap<(u32, u32), Vec<&Mesh>> = HashMap::new();
+    for m in prev.iter().filter(|m| m.life != 0 && !lives.contains(&m.life)) {
+        gone.entry((m.ref_index, m.properties)).or_default().push(m);
+    }
+    let mut new: HashMap<(u32, u32), usize> = HashMap::new();
     keyed(cur)
         .map(|(key, m)| {
             let mut out = m.clone();
-            if m.life != 0
-                && let Some(p) = before.get(&key)
-            {
-                effect(p, &mut out, t);
+            if m.life == 0 {
+                return out;
+            }
+            match before.get(&key) {
+                Some(p) => effect(p, &mut out, t),
+                None => {
+                    let kind = (m.ref_index, m.properties);
+                    let n = new.entry(kind).or_default();
+                    if let Some(p) = gone.get(&kind).and_then(|g| g.get(*n).or(g.last())) {
+                        taken_over(p, &mut out, t);
+                    }
+                    *n += 1;
+                }
             }
             out
         })
         .collect()
+}
+
+/// A new thing `m` in the place of `gone`, which was drawn a step ago and is no more: only its world is between the two.
+/// (Not one made of parts: its world is the camera's, and each part has its place against that.)
+fn taken_over(gone: &Mesh, m: &mut Mesh, t: f32) {
+    if !matches!((&gone.motion, &m.motion), (Motion::World, Motion::World)) {
+        return;
+    }
+    let (w0, w1) = (Mat4::from_cols_array(&gone.world), Mat4::from_cols_array(&m.world));
+    if (w1.w_axis - w0.w_axis).xyz().length() > TAKEN_OVER {
+        return;
+    }
+    m.world = matrix(&w0, &w1, t, EFFECT_TURN).to_cols_array();
+    if let (Some(a), Some(b)) = (&gone.z_matrix, &mut m.z_matrix) {
+        *b = matrix(&Mat4::from_cols_array(a), &Mat4::from_cols_array(b), t, EFFECT_TURN).to_cols_array();
+    }
 }
 
 fn effect(prev: &Mesh, m: &mut Mesh, t: f32) {
@@ -367,6 +402,22 @@ mod tests {
         let a = quad(v0, Mat4::from_translation(Vec3::X), 8);
         let b = quad(v0, Mat4::from_translation(Vec3::Y), 0);
         assert_eq!(effects(&[a], std::slice::from_ref(&b), 0.5)[0], b);
+    }
+
+    /// What hangs before the camera goes with it also in the step in which it begins anew; another thing far off does not
+    /// come from there, and one that is still there does not hand its place on.
+    #[test]
+    fn a_thing_begun_anew_goes_on_with_the_camera() {
+        let at = |x: f32, life: u64| {
+            let mut m = quad(Mat4::from_translation(Vec3::X * x), Mat4::IDENTITY, 0);
+            (m.motion, m.life) = (Motion::World, life);
+            m
+        };
+        let x = |m: &Mesh| m.world[12];
+        assert_eq!(x(&effects(&[at(0.0, 5)], &[at(4.0, 6)], 0.25)[0]), 1.0);
+        assert_eq!(x(&effects(&[at(0.0, 5)], &[at(40.0, 6)], 0.25)[0]), 40.0);
+        let both = effects(&[at(0.0, 5)], &[at(4.0, 5), at(8.0, 6)], 0.25);
+        assert_eq!((x(&both[0]), x(&both[1])), (1.0, 8.0));
     }
 
     /// A sprite whose depth matrix has every axis along one line keeps its depth corners between their two places.

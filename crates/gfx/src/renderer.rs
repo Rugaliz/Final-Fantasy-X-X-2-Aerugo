@@ -205,6 +205,8 @@ pub struct Renderer {
     presented: u64,
     first_presented: u64,
     needs_recreate: bool,
+    /// Every picture handed in, small, to a file.
+    watch: Option<crate::watch::Watch>,
     ctx: Context,
 }
 
@@ -295,6 +297,7 @@ impl Renderer {
         let present_wait =
             ctx.present_wait.then(|| ash::khr::present_wait::Device::new(&ctx.instance, &ctx.device));
         let scene = SceneState::default();
+        let watch = crate::watch::Watch::asked(&ctx, FRAMES_IN_FLIGHT).filter(|_| swapchain.is_some());
 
         let renderer = Self {
             swapchain,
@@ -321,6 +324,7 @@ impl Renderer {
             untold: 0,
             presented: 0,
             first_presented: 0,
+            watch,
             ctx,
         };
         Ok(renderer)
@@ -915,6 +919,9 @@ impl Renderer {
         // SAFETY: the fence belongs to this device; waiting has no other preconditions.
         unsafe { device.wait_for_fences(&[slot.in_flight], true, u64::MAX) }?;
 
+        if let Some(w) = &mut self.watch {
+            w.arrived(self.frame_index);
+        }
         // The previous submission of this slot is finished, so textures it used can be freed now.
         let egui = self.egui.as_mut().expect("egui renderer lives until drop");
         for id in slot.pending_frees.drain(..) {
@@ -1010,6 +1017,9 @@ impl Renderer {
                 egui.cmd_draw(cmd, extent, frame.pixels_per_point, frame.primitives)?;
             }
             device.cmd_end_rendering(cmd);
+            if let Some(w) = &mut self.watch {
+                w.record(&self.ctx, cmd, self.frame_index, image, extent);
+            }
             image_barrier(
                 &device,
                 cmd,
@@ -1117,6 +1127,9 @@ impl Drop for Renderer {
         if let Some(mut e) = self.enlarger.take() {
             // SAFETY: the device is idle.
             unsafe { e.destroy(&self.ctx) };
+        }
+        if let Some(w) = self.watch.take() {
+            w.destroy(&self.ctx);
         }
         let device = &self.ctx.device;
         // SAFETY: the device is idle; every object below was created from it and is destroyed once.
