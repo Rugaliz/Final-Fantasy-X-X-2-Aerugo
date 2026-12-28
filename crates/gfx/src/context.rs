@@ -40,6 +40,8 @@ pub struct Context {
     pub storage_rgba8: bool,
     /// The picture is kept with 16 bits a colour (asked for, and the device can).
     pub deep_colour: bool,
+    /// The device can say what a ray meets (none: it cannot).
+    pub rays: Option<ash::khr::acceleration_structure::Device>,
     /// The device tells when a picture was shown (VK_KHR_present_wait).
     pub present_wait: bool,
     /// Sample counts usable for multisampled colour and depth targets together.
@@ -194,12 +196,22 @@ impl Context {
         if present_wait {
             device_exts.extend([ash::khr::present_id::NAME.as_ptr(), ash::khr::present_wait::NAME.as_ptr()]);
         }
+        let rays = can_ask_rays(&instance, physical_device);
+        if rays {
+            device_exts.extend([
+                ash::khr::acceleration_structure::NAME.as_ptr(),
+                ash::khr::ray_query::NAME.as_ptr(),
+                ash::khr::deferred_host_operations::NAME.as_ptr(),
+            ]);
+        }
         // The games' translated shaders (SPIR-V 1.6 from dxbc-spirv) use the Vulkan memory model, physical
         // storage buffer addressing, demote-to-helper and draw parameters; Direct3D's depth clip off is depth clamp.
         let mut features11 = vk::PhysicalDeviceVulkan11Features::default().shader_draw_parameters(true);
         let mut features12 = vk::PhysicalDeviceVulkan12Features::default()
             .vulkan_memory_model(true)
-            .buffer_device_address(true);
+            .buffer_device_address(true)
+            .shader_sampled_image_array_non_uniform_indexing(rays)
+            .descriptor_binding_partially_bound(rays);
         let mut features13 = vk::PhysicalDeviceVulkan13Features::default()
             .dynamic_rendering(true)
             .synchronization2(true)
@@ -257,6 +269,12 @@ impl Context {
         if present_wait {
             device_info = device_info.push_next(&mut present_id).push_next(&mut wait);
         }
+        let mut structures =
+            vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default().acceleration_structure(true);
+        let mut queries = vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        if rays {
+            device_info = device_info.push_next(&mut structures).push_next(&mut queries);
+        }
         // SAFETY: physical device and queue family were validated by pick_device.
         let device = unsafe { instance.create_device(physical_device, &device_info, None) }
             .context("creating the Vulkan device")?;
@@ -268,11 +286,13 @@ impl Context {
             device: device.clone(),
             physical_device,
             debug_settings: Default::default(),
-            buffer_device_address: false,
+            buffer_device_address: rays,
             allocation_sizes: Default::default(),
         })
         .context("creating the GPU memory allocator")?;
 
+        let rays = rays.then(|| ash::khr::acceleration_structure::Device::new(&instance, &device));
+        log::info!("ray tracing: {}", if rays.is_some() { "the device can" } else { "the device cannot" });
         Ok(Self {
             entry,
             instance,
@@ -288,6 +308,7 @@ impl Context {
             max_anisotropy,
             storage_rgba8,
             deep_colour,
+            rays,
             present_wait,
             msaa_counts,
             float_controls,
@@ -495,6 +516,42 @@ impl Drop for Context {
             self.instance.destroy_instance(None);
         }
     }
+}
+
+/// Whether the device says what rays meet, from a compute shader that reaches every texture ([`crate::rays`]).
+fn can_ask_rays(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
+    if std::env::var_os("AERUGO_NO_RAYS").is_some() {
+        return false;
+    }
+    // SAFETY: valid physical device.
+    let exts = unsafe { instance.enumerate_device_extension_properties(device) }.unwrap_or_default();
+    let has = |name| exts.iter().any(|e| e.extension_name_as_c_str().is_ok_and(|n| n == name));
+    let wanted = [
+        ash::khr::acceleration_structure::NAME,
+        ash::khr::ray_query::NAME,
+        ash::khr::deferred_host_operations::NAME,
+    ];
+    if !wanted.into_iter().all(has) {
+        return false;
+    }
+    let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
+    let mut structures = vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default();
+    let mut queries = vk::PhysicalDeviceRayQueryFeaturesKHR::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default()
+        .push_next(&mut f12)
+        .push_next(&mut structures)
+        .push_next(&mut queries);
+    // SAFETY: valid physical device; the chain lives on the stack for the call.
+    unsafe { instance.get_physical_device_features2(device, &mut features) };
+    [
+        f12.buffer_device_address,
+        f12.shader_sampled_image_array_non_uniform_indexing,
+        f12.descriptor_binding_partially_bound,
+        structures.acceleration_structure,
+        queries.ray_query,
+    ]
+    .into_iter()
+    .all(|f| f == vk::TRUE)
 }
 
 /// Whether the device takes picture numbers and waits for a picture to be shown.

@@ -70,6 +70,8 @@ pub struct PostSettings {
     pub main_light: Option<[f32; 3]>,
     /// The scene mirrored in its water.
     pub reflections: bool,
+    /// What is asked of rays, where the device can.
+    pub rays: super::rays::RayChoices,
     /// The map's glow (upper and lower threshold, gain, spread), if it has one.
     pub glow: Option<[f32; 4]>,
     pub unsharp: bool,
@@ -236,6 +238,8 @@ pub struct PostChain {
     /// Aerugo's own occlusion's targets, half the picture's size, and their size; the light it and the ground shadows make.
     occluded: Option<((u32, u32), [TargetHandle; 2])>,
     light: Option<((u32, u32), [TargetHandle; 1])>,
+    /// The rays' light, half the picture's size: as asked, without grain, and where the points lie.
+    ray_light: Option<((u32, u32), [TargetHandle; 3])>,
     /// The depth this picture has already in a target of its own with one value a point: from where, and where.
     plain: Option<[TargetHandle; 2]>,
     /// The water's surface: its depth as drawn, with one value a point, and the picture with what it mirrors.
@@ -456,6 +460,9 @@ impl PostChain {
 
     fn drop_targets(&mut self, renderer: &mut Renderer) {
         if let Some((_, t)) = self.surface.take() {
+            t.into_iter().for_each(|h| renderer.destroy_target(h));
+        }
+        if let Some((_, t)) = self.ray_light.take() {
             t.into_iter().for_each(|h| renderer.destroy_target(h));
         }
         if let Some((_, [light])) = self.light.take() {
@@ -1733,6 +1740,34 @@ impl PostChain {
             );
             now_in!(b);
         }
+        // What the rays bring: the light each point takes.
+        if s.rays.light()
+            && s.broken_screen.is_none()
+            && let (Some([made, softened, places]), Some(lit)) = (
+                Self::made(&mut self.ray_light, renderer, (w.div_ceil(2), h.div_ceil(2))),
+                self.light_target(renderer, full),
+            )
+        {
+            use aerugo_gfx::rays::RayPass;
+            ops.push(GameOp::Mark("rays"));
+            let depth = self
+                .plain_depth(vfs, renderer, programs, game, depth_ms, t.depth, msaa, full, scene, an, ops);
+            let step = |pass, reads: Vec<TargetHandle>, writes, apart| GameOp::Rays {
+                pass,
+                reads: reads.into_iter().map(ImageRef::Target).collect(),
+                writes,
+                round: [apart, 0.0, 0.0, 0.0],
+            };
+            ops.push(step(RayPass::Light, vec![depth, t.normal], vec![made, places], 0.0));
+            ops.push(GameOp::Mark("rays' grain"));
+            ops.push(step(RayPass::Smooth, vec![made, places], vec![softened], 1.0));
+            ops.push(step(RayPass::Smooth, vec![softened, places], vec![made], 2.0));
+            ops.push(step(RayPass::Smooth, vec![made, places], vec![softened], 4.0));
+            let reads = vec![t.resolved, softened, places, depth, t.normal];
+            ops.push(step(RayPass::Apply, reads, vec![lit], 0.0));
+            self.copy(vfs, renderer, programs, game, tex(lit), TargetRef::Target(t.b), full, scene, an, ops);
+            now_in!(b);
+        }
         if (s.own_occlusion || s.contact_shadows)
             && s.broken_screen.is_none()
             && let (Some([made, softened]), Some(light)) =
@@ -1810,9 +1845,16 @@ impl PostChain {
                 let water_depth = plain(surface_ms, surface_depth, self, ops);
                 let p = scene.projection;
                 let up = scene.view.transform_vector3(glam::Vec3::Y).normalize_or_zero();
-                ops.push(GameOp::Filter {
+                let reads = vec![depth, water_depth, t.water_mask, t.water_copy, t.resolved];
+                let by_rays = GameOp::Rays {
+                    pass: aerugo_gfx::rays::RayPass::Water,
+                    reads: reads.iter().copied().map(ImageRef::Target).collect(),
+                    writes: vec![mirrored],
+                    round: [REFLECTED_REACH, 1.0, 0.0, 0.0],
+                };
+                let by_screen = GameOp::Filter {
                     filter: aerugo_gfx::filter::Filter::Reflect,
-                    reads: vec![depth, water_depth, t.water_mask, t.water_copy, t.resolved],
+                    reads,
                     dst: mirrored,
                     told: aerugo_gfx::filter::told(&[
                         [p.x_axis.x, p.y_axis.y, p.z_axis.x, p.z_axis.y],
@@ -1820,7 +1862,8 @@ impl PostChain {
                         up.extend(0.0).to_array(),
                     ]),
                     area: None,
-                });
+                };
+                ops.push(if s.rays.mirrors { by_rays } else { by_screen });
                 let to = TargetRef::Target(t.b);
                 self.copy(vfs, renderer, programs, game, tex(mirrored), to, full, scene, an, ops);
                 now_in!(b);

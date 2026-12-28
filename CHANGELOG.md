@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Ray tracing,** four settings, all off by default, for graphics cards that can do it. The scenery keeps its painted look:
+  - *Shadows:* characters throw the shadow of their whole body along the ground, away from the scene's light, and shade
+    themselves and each other. Where the painting is in shade already, nothing is darkened twice.
+  - *Surroundings:* the colours around a character tint it; how bright it is does not change.
+  - *Magic light:* spells and other magic light up what is around them, and characters stand in the way of that light.
+  - *Reflections:* water also mirrors what is off the screen, and shiny metal shows the room it is in.
 - **Foreign pictures now and then,** most of all in Blitzball, are gone: with smooth motion the haze before the camera stood still for
   a moment every two seconds and swept through the picture, and a camera swinging close round a player jerked.
 - **Full ambient occlusion and contact shadows** cost about a third of what they did.

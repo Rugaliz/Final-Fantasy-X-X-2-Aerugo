@@ -395,7 +395,7 @@ fn option_row(ui: &mut egui::Ui, k: usize, id: Id, settings: &mut Settings, fact
     let changed = !id.as_remaster(settings, facts);
     let note = remaster.as_ref().map(|r| (format!("Remaster: {r}"), changed));
     let (new, rect) =
-        noted_row(ui, k, &label, note, id.enabled(settings), |ui| match id.kind(settings, facts) {
+        noted_row(ui, k, &label, note, id.enabled(settings, facts), |ui| match id.kind(settings, facts) {
             Kind::Switch => {
                 let mut on = value != 0;
                 let r = switch(ui, &mut on);

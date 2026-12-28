@@ -12,6 +12,7 @@ pub mod finish;
 pub mod game;
 pub mod offscreen;
 pub mod quad;
+pub mod rays;
 pub mod renderer;
 pub mod scene;
 pub mod swapchain;

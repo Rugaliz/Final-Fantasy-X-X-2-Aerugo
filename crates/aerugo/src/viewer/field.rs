@@ -3120,11 +3120,16 @@ impl FieldView {
             .filter(|(_, c)| strength(*c) > 0.0)
             .max_by(|a, b| strength(a.1).total_cmp(&strength(b.1)))
             .map(|(d, _)| [-d[0], -d[1], d[2]]);
+        let [shadows, colours, magic, mirrors] = picture.rays.map(|on| on && renderer.can_ask_rays());
+        let rays = crate::phyre::rays::RayChoices { shadows, colours, magic, mirrors };
+        crate::phyre::rays::want(rays.any());
         let post = crate::phyre::post::PostSettings {
-            hdao: if hdao > 3 { 0 } else { hdao },
-            own_occlusion: hdao > 3,
-            contact_shadows: picture.contact_shadows,
-            reflections: picture.reflections,
+            // (The rays' shadows and occlusion take the place of the ones guessed from the screen.)
+            hdao: if hdao > 3 || rays.shadows { 0 } else { hdao },
+            own_occlusion: hdao > 3 && !rays.shadows,
+            contact_shadows: picture.contact_shadows && !rays.shadows,
+            reflections: picture.reflections || rays.mirrors,
+            rays,
             main_light,
             // The scene context's glow as the map's set-up left it (PhyreScene::setupPostProcessParams: the
             // GlobalCamera's, its lower threshold at least 0.35, off on Zanarkand's dock and two demo maps).

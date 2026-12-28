@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod model;
 pub mod order;
 pub mod post;
+pub mod rays;
 pub mod scene;
 pub mod shadow;
 pub mod sphere_grid;

@@ -376,6 +376,14 @@ pub enum GameOp {
         /// How many pixels are looked at (none: all of them; where they begin the step is told).
         area: Option<(u32, u32)>,
     },
+    /// A step of the rays ([`crate::rays`], of the frame's [`GameFrame::rays`]) from some targets into others of half
+    /// floats, all points of the first, with four numbers it is told.
+    Rays {
+        pass: crate::rays::RayPass,
+        reads: Vec<ImageRef>,
+        writes: Vec<TargetHandle>,
+        round: [f32; 4],
+    },
     /// What the operations after it are called in the card's times (`AERUGO_FRAME_LOG`; nothing otherwise).
     Mark(&'static str),
 }
@@ -425,6 +433,8 @@ pub struct GameFrame {
     /// Vertex and index data made for this frame only (the 2D layer's quads); draws reach it through
     /// [`BufferHandle::TRANSIENT`] at their byte offsets.
     pub transient: Vec<u8>,
+    /// What the frame's rays can meet (none: it has none).
+    pub rays: Option<Box<crate::rays::RayFrame>>,
 }
 
 /// A render target's description (DXGI format, size, samples).
@@ -712,6 +722,8 @@ pub(crate) struct GameState {
     /// Made when a frame first asks for it.
     upscaler: Option<crate::upscale::Upscaler>,
     filters: Option<crate::filter::Filters>,
+    /// Made when a model for them is first given; none where the device cannot, or they failed.
+    pub rays: Option<crate::rays::Rays>,
     uniform_align: u64,
     depth_fallback: bool,
     skipped: std::collections::HashSet<ProgramHandle>,
@@ -875,6 +887,13 @@ impl GameState {
                 GameOp::Filter { reads, dst, .. } => {
                     used.extend(reads.iter().map(|r| r.0));
                     used.push(dst.0);
+                }
+                GameOp::Rays { reads, writes, .. } => {
+                    used.extend(writes.iter().map(|w| w.0));
+                    used.extend(reads.iter().filter_map(|r| match r {
+                        ImageRef::Target(t) => Some(t.0),
+                        ImageRef::Texture(_) => None,
+                    }));
                 }
                 GameOp::Draw(d) => used.extend(d.images.iter().filter_map(|i| match i.2 {
                     ImageRef::Target(t) => Some(t.0),
@@ -1270,7 +1289,7 @@ impl GameState {
                     ty: vk::DescriptorType::SAMPLED_IMAGE,
                     descriptor_count: FRAME_SETS * 4,
                 },
-                vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 8 },
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 64 },
             ];
             // SAFETY: valid device and create info.
             res.pool = unsafe {
@@ -1408,6 +1427,12 @@ impl GameState {
                 *rendering = false;
             }
         };
+        if let (Some(r), Some(scene)) = (&mut self.rays, &game.rays) {
+            mark(&mut marks, Some("what rays meet"));
+            if let Err(e) = r.prepare(ctx, cmd, frame, scene, out.textures) {
+                log::error!("ray tracing: {e:#}");
+            }
+        }
         for op in &game.ops {
             match op {
                 GameOp::SetScissor(rect) => scissor = *rect,
@@ -1573,6 +1598,40 @@ impl GameState {
                     let extent = area.map_or(to.3, |(width, height)| vk::Extent2D { width, height });
                     if let Some(f) = &self.filters {
                         f.record(ctx, cmd, self.frames[frame].pool, *filter, told, &views, to_view, extent)?;
+                    }
+                }
+                GameOp::Rays { pass, reads, writes, round } => {
+                    end(&mut rendering);
+                    let view = |h: &TargetHandle| self.targets.get(&h.0).map(|i| i.sample_view);
+                    let target = |h: &TargetHandle| self.target_of(TargetRef::Target(*h), out);
+                    let seen: Option<Vec<_>> = reads
+                        .iter()
+                        .map(|r| match r {
+                            ImageRef::Target(t) => view(t),
+                            ImageRef::Texture(t) => (out.textures)(*t).map(|t| t.1),
+                        })
+                        .collect();
+                    let into: Option<Vec<_>> = writes.iter().map(view).collect();
+                    // (A texture is always ready to be read.)
+                    let own = |r: &ImageRef| match r {
+                        ImageRef::Target(t) => Some(target(t)),
+                        ImageRef::Texture(_) => None,
+                    };
+                    let from: Option<Vec<_>> = reads.iter().filter_map(own).collect();
+                    let to: Option<Vec<_>> = writes.iter().map(target).collect();
+                    let (Some(seen), Some(into), Some(from), Some(to)) = (seen, into, from, to) else {
+                        continue;
+                    };
+                    let Some(extent) = to.first().map(|t| t.3) else { continue };
+                    for f in from {
+                        self.transition(ctx, cmd, f.0, f.2, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                    }
+                    for t in to {
+                        self.transition(ctx, cmd, t.0, t.2, vk::ImageLayout::GENERAL);
+                    }
+                    if let Some(r) = &self.rays {
+                        let pool = self.frames[frame].pool;
+                        r.record(ctx, cmd, frame, pool, *pass, *round, &seen, &into, extent)?;
                     }
                 }
                 GameOp::Draw(draw) => {
@@ -1989,6 +2048,10 @@ impl GameState {
         if let Some(mut u) = self.upscaler.take() {
             // SAFETY: the device is idle.
             unsafe { u.destroy(ctx) };
+        }
+        if let Some(mut r) = self.rays.take() {
+            // SAFETY: the device is idle.
+            unsafe { r.destroy(ctx) };
         }
         if let Some(mut o) = self.filters.take() {
             // SAFETY: the device is idle.

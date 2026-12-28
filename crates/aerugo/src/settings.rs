@@ -80,6 +80,12 @@ pub struct GraphicsSettings {
     pub contact_shadows: bool,
     /// The scene mirrored in its water (Aerugo's own).
     pub reflections: bool,
+    /// Asked of rays, where the graphics card can (Aerugo's own): the characters' shadows and occlusion, the surroundings'
+    /// colours on them, the magic's light, and what water and shiny things mirror.
+    pub ray_shadows: bool,
+    pub ray_colours: bool,
+    pub ray_magic: bool,
+    pub ray_mirrors: bool,
     pub auto_scale: bool,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
@@ -319,6 +325,10 @@ impl Default for GraphicsSettings {
             upscale: false,
             contact_shadows: false,
             reflections: false,
+            ray_shadows: false,
+            ray_colours: false,
+            ray_magic: false,
+            ray_mirrors: false,
             auto_scale: false,
             wide_bars: false,
             texture_quality: 0,
@@ -401,6 +411,7 @@ impl GraphicsSettings {
             upscale: self.upscale,
             contact_shadows: self.contact_shadows,
             reflections: self.reflections,
+            rays: [self.ray_shadows, self.ray_colours, self.ray_magic, self.ray_mirrors],
             wide_bars: self.wide_bars,
         }
     }

@@ -231,6 +231,7 @@ impl App {
             facts: Facts {
                 sizes: platform.display_modes(),
                 sync: renderer.available_present_modes().to_vec(),
+                rays: renderer.can_ask_rays(),
             },
             held: Held::default(),
             pad_focus: false,

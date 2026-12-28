@@ -29,6 +29,10 @@ pub enum Id {
     Occlusion,
     ContactShadows,
     Reflections,
+    RayShadows,
+    RayColours,
+    RayMagic,
+    RayMirrors,
     Sharpen,
     Glow,
     MotionBlur,
@@ -79,7 +83,7 @@ use Id::*;
 
 const DISPLAY: [Id; 9] =
     [WindowSize, FullScreen, Sync, FrameLimit, VariableRate, KeepWide, RenderScale, Upscale, Brightness];
-const PICTURE: [Id; 15] = [
+const PICTURE: [Id; 19] = [
     Id::Preset,
     TextureQuality,
     TextureEnlarge,
@@ -90,6 +94,10 @@ const PICTURE: [Id; 15] = [
     Occlusion,
     ContactShadows,
     Reflections,
+    RayShadows,
+    RayColours,
+    RayMagic,
+    RayMirrors,
     Sharpen,
     Glow,
     MotionBlur,
@@ -192,6 +200,8 @@ pub struct Facts {
     /// The display's full screen sizes.
     pub sizes: Vec<(u32, u32)>,
     pub sync: Vec<PresentMode>,
+    /// The graphics card can trace rays.
+    pub rays: bool,
 }
 
 const FRAME_LIMITS: [u32; 9] = [0, 30, 60, 90, 120, 144, 165, 240, 360];
@@ -297,6 +307,42 @@ impl Id {
             Reflections => ours(
                 "Water reflections",
                 ["Reflets dans l'eau", "Reflejos en el agua", "Wasserspiegelungen", "Riflessi nell'acqua"],
+            ),
+            RayShadows => ours(
+                "Ray traced shadows",
+                [
+                    "Ombres par lancer de rayons",
+                    "Sombras con trazado de rayos",
+                    "Schatten mit Raytracing",
+                    "Ombre in ray tracing",
+                ],
+            ),
+            RayColours => ours(
+                "Ray traced surroundings",
+                [
+                    "Environnement par rayons",
+                    "Entorno con trazado de rayos",
+                    "Umgebung mit Raytracing",
+                    "Ambiente in ray tracing",
+                ],
+            ),
+            RayMagic => ours(
+                "Ray traced magic light",
+                [
+                    "Lumière magique par rayons",
+                    "Luz mágica con trazado de rayos",
+                    "Magielicht mit Raytracing",
+                    "Luce magica in ray tracing",
+                ],
+            ),
+            RayMirrors => ours(
+                "Ray traced reflections",
+                [
+                    "Reflets par lancer de rayons",
+                    "Reflejos con trazado de rayos",
+                    "Spiegelungen mit Raytracing",
+                    "Riflessi in ray tracing",
+                ],
             ),
             Sharpen => line("Sharpen (unsharp mask)", 0x260),
             Glow => ours("Glow", ["Halo lumineux", "Resplandor", "Leuchteffekt", "Bagliore"]),
@@ -484,6 +530,42 @@ impl Id {
                     "Laghi e fiumi riflettono ciò che li circonda, finché è sullo schermo.",
                 ],
             ),
+            RayShadows => ours(
+                "Characters cast their true shadows, in place of ambient occlusion and contact shadows.",
+                [
+                    "Les vraies ombres des personnages, à la place de l'occlusion et des ombres de contact.",
+                    "Las sombras reales de los personajes, en lugar de la oclusión y las sombras de contacto.",
+                    "Echte Schatten der Figuren anstelle von Umgebungsverdeckung und Kontaktschatten.",
+                    "Le vere ombre dei personaggi, al posto dell'occlusione e delle ombre di contatto.",
+                ],
+            ),
+            RayColours => ours(
+                "The painted world tints the characters that stand in it.",
+                [
+                    "Le décor peint teinte les personnages qui s'y tiennent.",
+                    "El mundo pintado tiñe a los personajes que están en él.",
+                    "Die gemalte Welt färbt die Figuren, die in ihr stehen.",
+                    "Il mondo dipinto colora i personaggi che vi si trovano.",
+                ],
+            ),
+            RayMagic => ours(
+                "Spells and other magic light up what is around them.",
+                [
+                    "Les sorts et autres magies éclairent ce qui les entoure.",
+                    "Los hechizos y otras magias iluminan lo que los rodea.",
+                    "Zauber und andere Magie beleuchten, was um sie ist.",
+                    "Gli incantesimi e altre magie illuminano ciò che li circonda.",
+                ],
+            ),
+            RayMirrors => ours(
+                "Water and shiny metal mirror what is really there, also off the screen.",
+                [
+                    "L'eau et le métal reflètent ce qui est vraiment là, même hors de l'écran.",
+                    "El agua y el metal reflejan lo que hay de verdad, también fuera de la pantalla.",
+                    "Wasser und blankes Metall spiegeln, was wirklich da ist, auch außerhalb des Bildes.",
+                    "L'acqua e il metallo riflettono ciò che c'è davvero, anche fuori dallo schermo.",
+                ],
+            ),
             Sharpen => line("The remaster's sharpening of the finished picture.", 0x261),
             Glow => ours(
                 "Bright places shine over their edges, as the game draws them.",
@@ -643,9 +725,9 @@ impl Id {
             vec![line("Low", l), line("Medium", m), line("High", h)]
         };
         Kind::Choice(match self {
-            VariableRate | KeepWide | ContactShadows | Reflections | Upscale | Sharpen | Glow
-            | MotionBlur | SmoothMotion | DeepColour | Mute | MuteAway | Night | SkipIntro | Vibration
-            | SwapConfirm => {
+            VariableRate | KeepWide | ContactShadows | Reflections | RayShadows | RayColours | RayMagic
+            | RayMirrors | Upscale | Sharpen | Glow | MotionBlur | SmoothMotion | DeepColour | Mute
+            | MuteAway | Night | SkipIntro | Vibration | SwapConfirm => {
                 return Kind::Switch;
             }
             Brightness | Master | Music | Effects | Voices => return Kind::Bar,
@@ -778,6 +860,10 @@ impl Id {
             Occlusion => g.hdao.min(4) as i32,
             ContactShadows => i32::from(g.contact_shadows),
             Reflections => i32::from(g.reflections),
+            RayShadows => i32::from(g.ray_shadows),
+            RayColours => i32::from(g.ray_colours),
+            RayMagic => i32::from(g.ray_magic),
+            RayMirrors => i32::from(g.ray_mirrors),
             Upscale => i32::from(g.upscale),
             Sharpen => i32::from(g.sharpen),
             Glow => i32::from(g.glow),
@@ -856,6 +942,10 @@ impl Id {
             Occlusion => s.graphics.hdao = at.min(4) as u32,
             ContactShadows => s.graphics.contact_shadows = on,
             Reflections => s.graphics.reflections = on,
+            RayShadows => s.graphics.ray_shadows = on,
+            RayColours => s.graphics.ray_colours = on,
+            RayMagic => s.graphics.ray_magic = on,
+            RayMirrors => s.graphics.ray_mirrors = on,
             Upscale => s.graphics.upscale = on,
             Sharpen => s.graphics.sharpen = on,
             Glow => s.graphics.glow = on,
@@ -892,9 +982,14 @@ impl Id {
     }
 
     /// Whether the option does something with the others as they are.
-    pub fn enabled(self, s: &Settings) -> bool {
+    pub fn enabled(self, s: &Settings, facts: &Facts) -> bool {
+        let g = &s.graphics;
         match self {
-            Occlusion => s.graphics.msaa > 1,
+            // (The rays' shadows take the place of the two.)
+            Occlusion => g.msaa > 1 && !(facts.rays && g.ray_shadows),
+            ContactShadows => !(facts.rays && g.ray_shadows),
+            Reflections => !(facts.rays && g.ray_mirrors),
+            RayShadows | RayColours | RayMagic | RayMirrors => facts.rays,
             Master | Music | Effects | Voices | Night | MuteAway | Id::Listening => !s.audio.mute,
             _ => true,
         }
@@ -1049,7 +1144,11 @@ mod tests {
     use super::*;
 
     fn facts() -> Facts {
-        Facts { sizes: vec![(1920, 1080), (1280, 720), (3440, 1440)], sync: PresentMode::ALL.to_vec() }
+        Facts {
+            sizes: vec![(1920, 1080), (1280, 720), (3440, 1440)],
+            sync: PresentMode::ALL.to_vec(),
+            rays: true,
+        }
     }
 
     fn all() -> impl Iterator<Item = Id> {

@@ -120,7 +120,7 @@ fn game_shot() {
     ops.extend(later);
     ops.push(GameOp::Resolve { src: color, dst: TargetRef::Target(resolved) });
     ops.push(GameOp::Copy { src: resolved, dst: TargetRef::Output });
-    let frame = GameFrame { ops, transient: Vec::new() };
+    let frame = GameFrame { ops, ..GameFrame::default() };
     crate::phyre::jobs::help();
     eprintln!("problems: {:?}", programs.problems);
     if let Ok(dump) = std::env::var("AERUGO_FRAME_DUMP") {

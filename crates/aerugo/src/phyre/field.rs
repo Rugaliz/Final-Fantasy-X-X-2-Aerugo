@@ -405,9 +405,15 @@ struct MapView<'a> {
     plain_passes: bool,
     water: Option<(TargetHandle, TargetHandle)>,
     receivers: Option<&'a super::shadow::Receivers>,
+    /// The picture its shiny materials look into, in place of their own.
+    shine: Option<TargetHandle>,
     /// The main scene's: the water's passes too, and the effects' colour scale on the materials.
     main: bool,
 }
+
+/// The parameter of a material that names the picture it mirrors, and the side of the one that rays make.
+const SHINY: &str = "EnvironmentMapSampler";
+const SHINE_SIDE: u32 = 256;
 
 /// The side of the texture the map is drawn into (659c30).
 const WORLD_TEXTURE_SIDE: u32 = 512;
@@ -496,6 +502,8 @@ pub struct FieldRenderer {
     shadow: super::shadow::ShadowMaps,
     /// The texture the map is drawn into, and what it was last drawn for.
     world_texture: Option<TargetHandle>,
+    /// What shiny things mirror, as rays find it.
+    shine: Option<TargetHandle>,
     world_texture_asked: Option<aerugo_sim::ppp::vfx::WorldToTexture>,
 }
 
@@ -709,7 +717,8 @@ impl FieldRenderer {
         view: &MapView<'_>,
     ) -> WorldLists {
         let mut map_world = WorldLists::default();
-        let MapView { viewport, anisotropy, plain_passes, water: water_targets, receivers, main } = *view;
+        let MapView { viewport, anisotropy, plain_passes, water: water_targets, receivers, main, shine } =
+            *view;
         let shadow_textures = |o: &mut Overrides| {
             if let Some(r) = receivers {
                 o.textures.push(("MySMSampler", Some(ImageRef::Target(r.map))));
@@ -750,6 +759,10 @@ impl FieldRenderer {
                 // (66b560: the map's materials' colour scale is 1 while they draw into the texture.)
                 (!main && name == "clrScaleFactor")
                     .then(|| Value::Floats(vec![1.0; 4]))
+                    .or_else(|| {
+                        (shine.is_some() && name == "EnvironmentMapRotation")
+                            .then(|| Value::Floats(vec![0.0]))
+                    })
                     .or_else(|| told.value(name))
                     .or_else(|| seen.value(name))
                     .or_else(|| object(name))
@@ -804,6 +817,11 @@ impl FieldRenderer {
                     ..Overrides::default()
                 };
                 shadow_textures(&mut overrides);
+                // (What rays found about the place, for what the material mirrors.)
+                if let Some(shine) = shine.filter(|_| material.textures.iter().any(|t| t.parameter == SHINY))
+                {
+                    overrides.textures.push((SHINY, Some(ImageRef::Target(shine))));
+                }
                 // The water's passes: postOpaque for its mask, postTransparent with the scene's copy and
                 // the mask the delegation gives every material that takes them (6f54f0).
                 if pass.starts_with("post") {
@@ -879,6 +897,68 @@ impl FieldRenderer {
             map_world.add_post(scene.view, world, source, bounds, source.kind == 1, post_solid, post_later);
         }
         map_world
+    }
+
+    /// The picture for the map's shiny things and the step that makes it, when it has such: seen from the first character.
+    fn shine(
+        &mut self,
+        renderer: &mut Renderer,
+        path: &str,
+        actors: &[ActorDraw<'_>],
+        scene: &SceneConstants,
+    ) -> Option<(TargetHandle, GameOp)> {
+        let model = self.models.get(path).cloned().flatten()?;
+        let materials = || model.model.meshes.iter().flat_map(|m| &m.materials).flat_map(|m| &m.textures);
+        let own = materials()
+            .filter(|t| t.parameter == SHINY)
+            .find_map(|t| model.textures.get(&t.asset).copied().flatten())
+            .filter(|&h| renderer.is_plain_texture(h))?;
+        if self.shine.is_none() {
+            let side = SHINE_SIDE;
+            self.shine = renderer
+                .create_target(&TargetDesc { width: side, height: side, dxgi_format: 10, samples: 1 })
+                .map_err(|e| log::warn!("the picture shiny things mirror: {e:#}"))
+                .ok();
+        }
+        let to = self.shine?;
+        let place = actors.first().map_or(scene.eye, |a| a.world.w_axis.truncate() + Vec3::Y * 9.0);
+        let op = GameOp::Rays {
+            pass: aerugo_gfx::rays::RayPass::Shine,
+            reads: vec![ImageRef::Texture(own)],
+            writes: vec![to],
+            round: place.extend(0.0).to_array(),
+        };
+        Some((to, op))
+    }
+
+    /// The map's things as the rays meet them, where they are now.
+    fn map_rays(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        objects: &Objects<'_>,
+        path: &str,
+    ) -> Vec<aerugo_gfx::rays::RayInstance> {
+        use aerugo_gfx::rays::{RayInstance, SCENERY};
+        let Some(model) = self.models.get(path).cloned().flatten() else { return Vec::new() };
+        let made = super::rays::of_model(vfs, renderer, &mut self.programs, &model, false);
+        let things = model.meshes.iter().zip(&made.meshes).filter_map(|(mesh, h)| {
+            let source = &model.model.meshes[mesh.source];
+            // (A map's sky is not always marked as one: nothing else is as high.)
+            let sky = source.kind == 1 || source.bounds_size[1] * MAP_OBJECT_SCALE > 1500.0;
+            if objects.hidden_map_groups >> (source.group as u32 & 31) & 1 != 0
+                || objects.sky_off && source.kind == 1
+            {
+                return None;
+            }
+            let world =
+                Mat4::from_scale(Vec3::splat(MAP_OBJECT_SCALE)) * Mat4::from_cols_array(&source.world);
+            let pose = usize::try_from(source.object).ok().and_then(|o| objects.map_poses.get(o));
+            let world = pose.map_or(world, |p| posed_world(world, p)).to_cols_array();
+            let who = if sky { super::rays::SKY } else { SCENERY };
+            Some(RayInstance { mesh: (*h)?, world, who, posed: Vec::new() })
+        });
+        things.collect()
     }
 
     /// The texture the map is drawn into (PhyreScene::createRWTTTarget 659c30: 512 × 512).
@@ -1111,6 +1191,9 @@ impl FieldRenderer {
         for h in std::mem::take(&mut self.swaps).into_values().flatten() {
             renderer.destroy_texture(h);
         }
+        if let Some(t) = self.shine.take() {
+            renderer.destroy_target(t);
+        }
         self.vfx.clear(renderer);
         self.shadow.clear(renderer);
     }
@@ -1207,9 +1290,18 @@ impl FieldRenderer {
         // The faraway map's cells this frame (modes 0 to 3), and the map the ground quads show.
         let mut far_plan: Option<FarPlan> = None;
         let mut ground_mode: Option<(u32, TargetHandle)> = None;
+        let ray_shadows = objects.prebg.is_none()
+            && map.is_some()
+            && post.is_some_and(|p| p.rays.shadows && p.broken_screen.is_none());
+        // Towards what throws the characters' shadows on the scenery, where the map says so itself.
+        let mut scenery_light = None;
         let receivers = match (objects.shadow, map) {
             (Some(setup), Some(path)) => {
                 let mode = super::shadow::map_shadow(setup.map_id, false, setup.event, setup.progress);
+                if mode.mode == 4 {
+                    let l = Vec3::new(mode.light[0], mode.light[1], mode.light[2]);
+                    scenery_light = Some(if l.y < 0.0 { -l } else { l });
+                }
                 let size = super::shadow::map_size(setup.quality);
                 let mut clears = Vec::new();
                 let maps = self.shadow.frame(renderer, size, path, setup.map_id, &mut clears);
@@ -1387,7 +1479,14 @@ impl FieldRenderer {
                             }
                             _ => (Mat4::ZERO, 0.0),
                         };
-                        Some(super::shadow::Receivers::new(t, mode.mode, size, [lvp, second_lvp], chr_y))
+                        let mut r =
+                            super::shadow::Receivers::new(t, mode.mode, size, [lvp, second_lvp], chr_y);
+                        if ray_shadows {
+                            // (The materials get the empty map: rays tell these shadows.)
+                            (r.map, r.map2) = (t[4], t[4]);
+                            (shadow_plan, far_plan) = (None, None);
+                        }
+                        Some(r)
                     }
                     None => None,
                 }
@@ -1422,6 +1521,13 @@ impl FieldRenderer {
         if let Some(path) = map
             && self.model(vfs, renderer, path)
         {
+            let shine = post
+                .filter(|p| p.rays.mirrors && p.broken_screen.is_none())
+                .and_then(|_| self.shine(renderer, path, actors, scene))
+                .map(|(to, op)| {
+                    ops.insert(0, op);
+                    to
+                });
             map_world = self.map_lists(
                 vfs,
                 renderer,
@@ -1434,6 +1540,7 @@ impl FieldRenderer {
                     plain_passes: msaa > 1,
                     water: water_targets,
                     receivers: receivers.as_ref(),
+                    shine,
                     main: true,
                 },
             );
@@ -1456,6 +1563,7 @@ impl FieldRenderer {
                         plain_passes: true,
                         water: None,
                         receivers: receivers.as_ref(),
+                        shine: None,
                         main: false,
                     },
                 );
@@ -1558,6 +1666,14 @@ impl FieldRenderer {
         let ps2_slots: Vec<(usize, &aerugo_sim::ppp::Ps2LightDraw)> =
             objects.vfx.iter().enumerate().filter_map(|(i, m)| Some((i, m.ps2_light.as_deref()?))).collect();
         let mut body_ops: HashMap<usize, Vec<GameOp>> = HashMap::new();
+        // What the rays meet: the map's things, then each body with its bones.
+        let rays =
+            post.map(|p| p.rays).filter(|r| r.any() && post.is_some_and(|p| p.broken_screen.is_none()));
+        let mut ray_instances = match (rays, map) {
+            (Some(_), Some(path)) => self.map_rays(vfs, renderer, objects, path),
+            _ => Vec::new(),
+        };
+        let mut ray_bodies: Vec<RayBody> = Vec::new();
         for a in actors {
             let ps2_lit = ps2_slots.iter().any(|(_, d)| Some(d.body) == a.body);
             let mut body_situation: [Vec<GameOp>; 2] = Default::default();
@@ -1573,6 +1689,11 @@ impl FieldRenderer {
                 hsv_scale: a.hsv_scale,
                 bone_params: a.bone_params.to_vec(),
                 light,
+            });
+            let mut ray_body = rays.filter(|_| !a.only_effects && a.material[3] > 0.5).and_then(|_| {
+                let made = super::rays::of_model(vfs, renderer, &mut self.programs, &model, true);
+                let mesh = made.body?;
+                Some(RayBody { mesh, bones: vec![None; made.places.len()], made })
             });
             for (mesh_at, mesh) in model.meshes.iter().enumerate() {
                 let source = &model.model.meshes[mesh.source];
@@ -1717,6 +1838,14 @@ impl FieldRenderer {
                                 cloth_stream = Some(("Color", 0, 0));
                             }
                         }
+                    }
+                    if let Some(b) = &mut ray_body
+                        && let Some(k) = b.made.places.iter().position(|p| *p == (mesh_at, seg.source))
+                    {
+                        let places = fseg.cloth.zip(a.cloth).and_then(|(_, c)| {
+                            c.segments.iter().find(|s| s.0 == mesh.source && s.1 == seg.source)
+                        });
+                        b.bones[k] = Some((bones.clone(), places.map(|s| s.3.clone()).zip(cloth_world)));
                     }
                     overrides.streams.extend(cloth_stream);
                     if let Some(shown) = &shown {
@@ -2147,6 +2276,7 @@ impl FieldRenderer {
             if body_situation.iter().any(|l| !l.is_empty()) {
                 situations.push((a.situation, body_situation));
             }
+            ray_bodies.extend(ray_body);
         }
         // The pre-rendered layers (6507d0: their own world, pass preTransparentATC, farthest first), with the
         // scene's depth (a layer stands where its z is in the scene's view). 668930 draws them after the main
@@ -2261,6 +2391,11 @@ impl FieldRenderer {
         let mut ground_own: Vec<GameOp> = Vec::new();
         let mut ground_after_layers = false;
         let mut ground_shadows = super::post::GroundShadows::default();
+        // (Not where rays tell the characters' shadows; a painted map has nothing there for them to fall on.)
+        if ray_shadows {
+            self.shadow.quads.clear();
+            ground_mode = None;
+        }
         if let Some((mode, faraway)) = ground_mode {
             use super::shadow::GroundWorld;
             let layers = objects.prebg.is_some();
@@ -2562,8 +2697,19 @@ impl FieldRenderer {
                 log::info!("game shaders: nothing supplies {m}");
             }
         }
+        let rays = rays.map(|choices| {
+            super::parts::part("rays");
+            ray_instances.extend(ray_bodies.into_iter().map(RayBody::instance));
+            let glows = match choices.magic {
+                true => super::rays::glows(objects.vfx),
+                false => Vec::new(),
+            };
+            let main = post.and_then(|p| p.main_light);
+            let told = super::rays::told(scene, choices, main, scenery_light, &glows);
+            Box::new(aerugo_gfx::rays::RayFrame { instances: ray_instances, told })
+        });
         super::jobs::flush();
-        Some(GameFrame { ops, transient })
+        Some(GameFrame { ops, transient, rays })
     }
 }
 
@@ -2592,6 +2738,29 @@ struct ShadowCascade {
     rects: Vec<[i32; 4]>,
     keys: Vec<usize>,
     blends: Vec<Option<super::shadow::BlendMesh>>,
+}
+
+/// A character as the rays meet it: of each of its segments the bones and the cloth (none: it is not to be seen).
+struct RayBody {
+    mesh: aerugo_gfx::rays::RayMeshHandle,
+    made: Arc<super::rays::ModelRays>,
+    bones: Vec<Option<(Arc<Bones>, Option<(Vec<[f32; 3]>, Mat4)>)>>,
+}
+
+impl RayBody {
+    fn instance(self) -> aerugo_gfx::rays::RayInstance {
+        use aerugo_gfx::rays::{CHARACTER, Posed, RayInstance};
+        let posed = self.bones.into_iter().map(|s| {
+            let Some((bones, cloth)) = s else { return Posed { hidden: true, ..Posed::default() } };
+            let made = match bones.value() {
+                Some(Value::Matrices(m)) => m.iter().map(Mat4::to_cols_array).collect(),
+                _ => vec![bones.world.to_cols_array()],
+            };
+            Posed { bones: made, hidden: false, cloth: cloth.map(|(at, m)| (at, m.to_cols_array())) }
+        });
+        let world = Mat4::IDENTITY.to_cols_array();
+        RayInstance { mesh: self.mesh, world, who: CHARACTER, posed: posed.collect() }
+    }
 }
 
 /// A segment's bones in the world, made when a draw first asks for them.

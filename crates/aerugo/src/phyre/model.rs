@@ -53,6 +53,15 @@ pub struct GameModel {
     pub meshes: Vec<GpuMesh>,
     pub textures: HashMap<String, Option<TextureHandle>>,
     buffers: Vec<BufferHandle>,
+    pub rays: std::sync::Mutex<ForRays>,
+}
+
+/// What a model has for the rays: made when a frame first asks for it, from its file, which is kept until then when it was
+/// read with the rays on.
+#[derive(Debug, Default)]
+pub struct ForRays {
+    pub cluster: Option<Cluster>,
+    pub made: Option<Arc<super::rays::ModelRays>>,
 }
 
 /// A texture cluster read and parsed, ready to upload.
@@ -221,7 +230,9 @@ impl PreparedModel {
             let h = read.and_then(|t| t.upload(renderer)).map_err(|e| log::warn!("{e}")).ok();
             textures.insert(asset, h);
         }
-        Ok(GameModel { path, game, model, meshes, textures, buffers })
+        let cluster = super::rays::wanted().then_some(cluster);
+        let rays = std::sync::Mutex::new(ForRays { cluster, made: None });
+        Ok(GameModel { path, game, model, meshes, textures, buffers, rays })
     }
 }
 
@@ -252,6 +263,9 @@ impl GameModel {
     }
 
     pub fn destroy(&self, renderer: &mut Renderer) {
+        if let Some(r) = self.rays.lock().ok().and_then(|mut r| r.made.take()) {
+            r.destroy(renderer);
+        }
         for &b in &self.buffers {
             renderer.destroy_buffer(b);
         }

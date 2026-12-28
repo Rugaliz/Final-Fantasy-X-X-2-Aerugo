@@ -144,6 +144,8 @@ pub struct PictureSettings {
     pub contact_shadows: bool,
     /// The scene mirrored in its water.
     pub reflections: bool,
+    /// What is asked of rays: characters' shadows, the surroundings' colours, magic's light, mirrors.
+    pub rays: [bool; 4],
     /// The whole picture kept 16:9 in windows of another shape.
     pub wide_bars: bool,
 }
@@ -164,6 +166,7 @@ impl Default for PictureSettings {
             upscale: false,
             contact_shadows: false,
             reflections: false,
+            rays: [false; 4],
             wide_bars: false,
         }
     }
@@ -205,6 +208,7 @@ pub struct Renderer {
     presented: u64,
     first_presented: u64,
     needs_recreate: bool,
+    rays_failed: bool,
     /// Every picture handed in, small, to a file.
     watch: Option<crate::watch::Watch>,
     ctx: Context,
@@ -320,6 +324,7 @@ impl Renderer {
             wanted_size: size,
             wanted_mode: present_mode,
             needs_recreate: false,
+            rays_failed: false,
             present_wait,
             untold: 0,
             presented: 0,
@@ -717,6 +722,40 @@ impl Renderer {
     pub fn destroy_buffer(&mut self, buffer: crate::game::BufferHandle) {
         self.ctx.wait_idle();
         self.game.destroy_buffer(&self.ctx, buffer);
+    }
+
+    /// Whether the device can ask rays.
+    pub fn can_ask_rays(&self) -> bool {
+        self.ctx.rays.is_some() && !self.rays_failed
+    }
+
+    /// A model for the frames' rays to meet; none where there are no rays, or no room for it.
+    pub fn create_ray_mesh(&mut self, desc: &crate::rays::RayMeshDesc) -> Option<crate::rays::RayMeshHandle> {
+        if !self.can_ask_rays() {
+            return None;
+        }
+        if self.game.rays.is_none() {
+            match crate::rays::Rays::new(&self.ctx, FRAMES_IN_FLIGHT) {
+                Ok(r) => self.game.rays = Some(r),
+                Err(e) => {
+                    log::error!("ray tracing: {e:#}");
+                    self.rays_failed = true;
+                    return None;
+                }
+            }
+        }
+        self.game.rays.as_mut()?.add(desc)
+    }
+
+    pub fn destroy_ray_mesh(&mut self, mesh: crate::rays::RayMeshHandle) {
+        if let Some(r) = &mut self.game.rays {
+            r.remove(mesh);
+        }
+    }
+
+    /// Whether a texture is a plain picture, which rays can look into (not a cube, not many in one).
+    pub fn is_plain_texture(&self, h: TextureHandle) -> bool {
+        self.textures.get(&h.0).is_some_and(|t| t.texture.layers == 1 && !t.texture.cube)
     }
 
     pub fn create_target(&mut self, desc: &crate::game::TargetDesc) -> Result<crate::game::TargetHandle> {

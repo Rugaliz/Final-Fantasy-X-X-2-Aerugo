@@ -28,7 +28,8 @@ pub(crate) struct Finish {
 impl Finish {
     /// The pass from the picture `from`, of the size `extent`.
     pub fn new(ctx: &Context, from: vk::ImageView, extent: vk::Extent2D) -> Result<Finish> {
-        let usage = vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED;
+        let usage =
+            vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC;
         let colour = vk::ImageAspectFlags::COLOR;
         let one = vk::SampleCountFlags::TYPE_1;
         let shown = Target::new(ctx, SHOWN_FORMAT, extent, usage, colour, None, one)?;
