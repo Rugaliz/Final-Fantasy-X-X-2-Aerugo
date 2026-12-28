@@ -373,6 +373,8 @@ pub enum GameOp {
         reads: Vec<TargetHandle>,
         dst: TargetHandle,
         told: Vec<u8>,
+        /// How many pixels are looked at (none: all of them; where they begin the step is told).
+        area: Option<(u32, u32)>,
     },
     /// What the operations after it are called in the card's times (`AERUGO_FRAME_LOG`; nothing otherwise).
     Mark(&'static str),
@@ -1214,6 +1216,7 @@ impl GameState {
         if old == layout
             && layout != vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
             && layout != vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            && layout != vk::ImageLayout::GENERAL
         {
             return;
         }
@@ -1549,7 +1552,7 @@ impl GameState {
                         }
                     }
                 }
-                GameOp::Filter { filter, reads, dst, told } => {
+                GameOp::Filter { filter, reads, dst, told, area } => {
                     end(&mut rendering);
                     if self.filters.is_none() {
                         self.filters = Some(crate::filter::Filters::new(ctx)?);
@@ -1567,8 +1570,9 @@ impl GameState {
                         self.transition(ctx, cmd, f.0, f.2, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
                     }
                     self.transition(ctx, cmd, to.0, to.2, vk::ImageLayout::GENERAL);
+                    let extent = area.map_or(to.3, |(width, height)| vk::Extent2D { width, height });
                     if let Some(f) = &self.filters {
-                        f.record(ctx, cmd, self.frames[frame].pool, *filter, told, &views, to_view, to.3)?;
+                        f.record(ctx, cmd, self.frames[frame].pool, *filter, told, &views, to_view, extent)?;
                     }
                 }
                 GameOp::Draw(draw) => {

@@ -18,12 +18,15 @@ pub enum Filter {
     Soften,
     /// Reads the scene's depth, the water's, the water's mask, and the picture without the water and with it.
     Reflect,
+    /// Reads the depth, the normals and a shadow picture; adds to what is there.
+    Cast,
 }
 
-const ALL: [(Filter, &[u8]); 3] = [
+const ALL: [(Filter, &[u8]); 4] = [
     (Filter::Occlude, include_bytes!(concat!(env!("OUT_DIR"), "/occlude.comp.spv"))),
     (Filter::Soften, include_bytes!(concat!(env!("OUT_DIR"), "/soften.comp.spv"))),
     (Filter::Reflect, include_bytes!(concat!(env!("OUT_DIR"), "/reflect.comp.spv"))),
+    (Filter::Cast, include_bytes!(concat!(env!("OUT_DIR"), "/cast.comp.spv"))),
 ];
 
 /// Numbers as a shader is told them.
@@ -91,8 +94,8 @@ impl Filters {
         Ok(())
     }
 
-    /// Record one from some pictures (left to be sampled) into another (in the general layout) of the size `extent`; its
-    /// descriptors are taken from `pool`, which is the frame's.
+    /// Record one from some pictures (left to be sampled) into another (in the general layout), of which `extent` pixels are
+    /// looked at; its descriptors are taken from `pool`, which is the frame's.
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &self,

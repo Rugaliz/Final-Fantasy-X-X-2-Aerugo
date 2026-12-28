@@ -1,0 +1,71 @@
+#version 450
+// A character's shadow laid on what is drawn beneath it (Aerugo's own; the game shows it on a flat sheet at the character's
+// feet, which stands out into the air over steps and slopes, and up in the air with who is lifted there). Each point of the
+// screen is looked up from above in the character's shadow picture. What is made is the light left, for the game's own step
+// that takes it (which reads it from the bottom up); several shadows are laid one after the other into the same.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D depth_texture;
+layout(set = 0, binding = 1) uniform texture2D normal_texture;
+layout(set = 0, binding = 2) uniform texture2D shadow_texture;
+layout(set = 0, binding = 6) uniform sampler any_sampler;
+layout(set = 0, binding = 7, rgba16f) uniform image2D light;
+layout(push_constant) uniform Scene {
+    // The projection: x and y scale, x and y shift.
+    vec4 lens;
+    // Near and far plane; the first pixel of the part of the screen looked at.
+    vec4 range;
+    // The camera's space to the scene's, by rows.
+    vec4 row_x;
+    vec4 row_y;
+    vec4 row_z;
+    // The character's place on the ground (x, z) and its facing, in the game's space; how high above the feet the shadow
+    // still falls (the ground rises in front of who walks up a slope).
+    vec4 place;
+    // Half the sheet's length and width; how high the feet are; how far below them the shadow still falls.
+    vec4 sheet;
+    // The sheet's part of the shadow picture.
+    vec4 part;
+} scene;
+
+void main() {
+    ivec2 size = textureSize(sampler2D(depth_texture, any_sampler), 0);
+    ivec2 to = ivec2(gl_GlobalInvocationID.xy) + ivec2(int(scene.range.z), int(scene.range.w));
+    if (to.x >= size.x || to.y >= size.y) {
+        return;
+    }
+    float d = texelFetch(sampler2D(depth_texture, any_sampler), to, 0).r;
+    if (d >= 1.0) {
+        return;
+    }
+    float z = scene.range.x * scene.range.y / (scene.range.y - d * (scene.range.y - scene.range.x));
+    vec2 ndc = vec2((2.0 * float(to.x) + 1.0) / float(size.x) - 1.0, 1.0 - (2.0 * float(to.y) + 1.0) / float(size.y));
+    vec4 p = vec4(z * (ndc.x + scene.lens.z) / scene.lens.x, z * (ndc.y + scene.lens.w) / scene.lens.y, -z, 1.0);
+    vec3 at = vec3(dot(scene.row_x, p), dot(scene.row_y, p), dot(scene.row_z, p));
+    // (The game's x runs the other way.)
+    vec2 away = vec2(-at.x, at.z) - scene.place.xy;
+    float c = cos(scene.place.z);
+    float s = sin(scene.place.z);
+    vec2 own = vec2(away.x * c + away.y * s, away.y * c - away.x * s);
+    vec2 share = own / scene.sheet.xy;
+    if (abs(share.x) >= 1.0 || abs(share.y) >= 1.0) {
+        return;
+    }
+    float below = scene.sheet.z - at.y;
+    float reach = scene.sheet.w;
+    float rise = scene.place.w;
+    if (below < -rise || below > reach) {
+        return;
+    }
+    float strength = smoothstep(-rise, -rise * 0.7, below) * (1.0 - smoothstep(reach * 0.35, reach, below));
+    // The characters themselves are not darkened: their mark in the normals is a half.
+    float mark = texelFetch(sampler2D(normal_texture, any_sampler), to, 0).a;
+    strength *= clamp(abs(mark - 0.5) * 2.0, 0.0, 1.0);
+    vec2 uv = mix(scene.part.xy, scene.part.zw, vec2(share.y, share.x) * 0.5 + 0.5);
+    float dark = textureLod(sampler2D(shadow_texture, any_sampler), vec2(uv.x, 1.0 - uv.y), 0.0).a * strength;
+    if (dark <= 0.0) {
+        return;
+    }
+    ivec2 store = ivec2(to.x, size.y - 1 - to.y);
+    float left = imageLoad(light, store).x;
+    imageStore(light, store, vec4(left * (1.0 - dark), 0.0, 0.0, 1.0));
+}

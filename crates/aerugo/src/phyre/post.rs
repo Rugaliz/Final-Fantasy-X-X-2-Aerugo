@@ -173,6 +173,13 @@ struct Targets {
     smaa_depth: TargetHandle,
 }
 
+/// The characters' shadows that are laid on the ground: the picture that holds them, and each one's.
+#[derive(Debug, Default)]
+pub struct GroundShadows {
+    pub map: Option<TargetHandle>,
+    pub casts: Vec<super::shadow::GroundQuad>,
+}
+
 /// The draws of the water's two passes: pass postOpaque into the mask, pass postTransparent into the scene.
 #[derive(Debug, Default)]
 pub struct WaterOps {
@@ -249,6 +256,64 @@ fn with_depth(op: &GameOp) -> Option<GameOp> {
     let mut d = d.clone();
     d.state.depth.write = true;
     Some(GameOp::Draw(d))
+}
+
+/// How far below the feet a shadow falls (the scene's units): of who stands on the ground (steps, a slope going down), and of
+/// who is in the air.
+const FALL_STANDING: f32 = 26.0;
+const FALL_IN_THE_AIR: f32 = 120.0;
+
+/// What `cast.comp` is told of a character's shadow, and how many pixels it looks at from the first it is told; none when the
+/// shadow cannot be on the screen.
+fn cast_scene(
+    scene: &SceneConstants,
+    c: &super::shadow::GroundQuad,
+    (w, h): (u32, u32),
+) -> Option<(Vec<u8>, (u32, u32))> {
+    use glam::Vec3;
+    let half = [c.extent[1] * 0.5, c.extent[0] * 0.5];
+    if half[0] <= 0.0 || half[1] <= 0.0 {
+        return None;
+    }
+    let fall = if c.stands { FALL_STANDING } else { FALL_IN_THE_AIR };
+    // The part of the screen the space under the character takes.
+    let round = half[0].hypot(half[1]);
+    let through = scene.projection * scene.view;
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    let mut whole = false;
+    for k in 0..8 {
+        let side = |bit: i32| if k & bit == 0 { -round } else { round };
+        let y = if k & 2 == 0 { c.feet + c.rise } else { c.feet - fall };
+        let p = through * Vec3::new(side(1) - c.place[0], y, side(4) + c.place[1]).extend(1.0);
+        if p.w <= scene.near {
+            whole = true;
+            continue;
+        }
+        let at = [(p.x / p.w * 0.5 + 0.5) * w as f32, (0.5 - p.y / p.w * 0.5) * h as f32];
+        (0..2).for_each(|i| (lo[i], hi[i]) = (lo[i].min(at[i]), hi[i].max(at[i])));
+    }
+    if whole {
+        (lo, hi) = ([0.0; 2], [w as f32, h as f32]);
+    }
+    let first = [lo[0].floor().clamp(0.0, w as f32), lo[1].floor().clamp(0.0, h as f32)];
+    let last = [hi[0].ceil().clamp(0.0, w as f32), hi[1].ceil().clamp(0.0, h as f32)];
+    let area = ((last[0] - first[0]) as u32, (last[1] - first[1]) as u32);
+    if area.0 == 0 || area.1 == 0 {
+        return None;
+    }
+    let p = scene.projection;
+    let back = scene.view.inverse().transpose();
+    let told = aerugo_gfx::filter::told(&[
+        [p.x_axis.x, p.y_axis.y, p.z_axis.x, p.z_axis.y],
+        [scene.near, scene.far, first[0], first[1]],
+        back.x_axis.to_array(),
+        back.y_axis.to_array(),
+        back.z_axis.to_array(),
+        [c.place[0], c.place[1], c.facing, c.rise],
+        [half[0], half[1], c.feet, fall],
+        c.uv,
+    ]);
+    Some((told, area))
 }
 
 /// What the occlusion's shader is told of a scene.
@@ -1437,6 +1502,7 @@ impl PostChain {
         mut characters: Vec<GameOp>,
         mut second_view: Vec<GameOp>,
         mut water: WaterOps,
+        ground: GroundShadows,
         transient: &mut Vec<u8>,
         ops: &mut Vec<GameOp>,
     ) {
@@ -1499,6 +1565,46 @@ impl PostChain {
         ops.push(GameOp::Mark("resolve"));
         ops.push(resolve(color, t.resolved));
         ops.push(resolve(normal_ms, t.normal));
+        // Aerugo's own: the characters' shadows on what is drawn beneath them.
+        if let Some(map) = ground.map
+            && let Some([_, light]) = self.occlusion_targets(renderer, full)
+        {
+            let casts: Vec<_> = ground.casts.iter().filter_map(|c| cast_scene(scene, c, full)).collect();
+            if !casts.is_empty() {
+                ops.push(GameOp::Mark("ground shadows"));
+                let depth = self.plain_depth(
+                    vfs, renderer, programs, game, depth_ms, t.depth, msaa, full, scene, an, ops,
+                );
+                ops.push(GameOp::ClearColor(TargetRef::Target(light), [1.0; 4]));
+                for (told, area) in casts {
+                    ops.push(GameOp::Filter {
+                        filter: aerugo_gfx::filter::Filter::Cast,
+                        reads: vec![depth, t.normal, map],
+                        dst: light,
+                        told,
+                        area: Some(area),
+                    });
+                }
+                self.pass(
+                    vfs,
+                    renderer,
+                    programs,
+                    game,
+                    "hdao",
+                    "HDAO_Combine",
+                    "hdao",
+                    &[("g_aoTex", tex(light)), ("g_mainTex", tex(t.resolved))],
+                    TargetRef::Target(t.b),
+                    None,
+                    full,
+                    Shape::Quad,
+                    scene,
+                    an,
+                    ops,
+                );
+                now_in!(b);
+            }
+        }
         ops.push(GameOp::Mark("ambient occlusion"));
         // HDAO, after the depth resolve (only with 2, 4 or 8 samples).
         if s.hdao > 0 && s.broken_screen.is_none() && matches!(msaa, 2 | 4 | 8) {
@@ -1636,12 +1742,14 @@ impl PostChain {
                 reads: vec![depth, t.normal],
                 dst: between,
                 told,
+                area: None,
             });
             ops.push(GameOp::Filter {
                 filter: Filter::Soften,
                 reads: vec![between, t.normal],
                 dst: light,
                 told: Vec::new(),
+                area: None,
             });
             // (The game's own last step: the picture times the light.)
             self.pass(
@@ -1714,6 +1822,7 @@ impl PostChain {
                         [scene.near, scene.far, REFLECTED_REACH, 1.0],
                         up.extend(0.0).to_array(),
                     ]),
+                    area: None,
                 });
                 let to = TargetRef::Target(t.b);
                 self.copy(vfs, renderer, programs, game, tex(mirrored), to, full, scene, an, ops);

@@ -177,6 +177,15 @@ pub struct ShadowMaps {
 pub struct GroundQuad {
     pub corners: [[f32; 3]; 4],
     pub uv: [f32; 4],
+    /// The same for Aerugo's own way, which lays the shadow on what is drawn beneath: the character's place (the game's x and
+    /// z), its facing, the sheet's width and length, how high its feet are (the scene's space), and whether it stands.
+    pub place: [f32; 2],
+    pub facing: f32,
+    pub extent: [f32; 2],
+    pub feet: f32,
+    pub stands: bool,
+    /// How high above the feet the ground may be within the sheet.
+    pub rise: f32,
 }
 
 /// The scene world the ground quads' cluster (the scene's dynamic geometry cluster, +0x28c4) is in. A map's
@@ -681,7 +690,7 @@ pub fn ground_quad(
 }
 
 /// The box (minimum corner, size) through `m`: the component-wise bounds of its eight corners.
-fn box_through(m: &Mat4, min: [f32; 3], size: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+pub fn box_through(m: &Mat4, min: [f32; 3], size: [f32; 3]) -> ([f32; 3], [f32; 3]) {
     let o = m.transform_point3(glam::Vec3::from(min));
     let (x, y, z) =
         (m.x_axis.truncate() * size[0], m.y_axis.truncate() * size[1], m.z_axis.truncate() * size[2]);

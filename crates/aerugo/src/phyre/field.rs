@@ -129,6 +129,8 @@ pub struct CasterSource {
     pub facing: f32,
     pub slope: [f32; 3],
     pub lift: f32,
+    /// It is on the ground: the walk mesh carries it, and it is no higher than that.
+    pub stands: bool,
 }
 
 /// What a scene world's two passes take: per mesh instance, in the order the instances come, its place in the
@@ -951,17 +953,38 @@ impl FieldRenderer {
                 );
             }
             match self.shadow.casters.cell_of(c.key) {
-                Some(cell) => self.shadow.quads.push(super::shadow::GroundQuad {
-                    corners: super::shadow::ground_quad(
-                        cell.place,
-                        c.ground,
-                        c.facing,
-                        c.slope,
-                        c.lift,
-                        cell.extent,
-                    ),
-                    uv,
-                }),
+                Some(cell) => {
+                    // (The original takes the ground's normal for its slope: a steep one would lie too flat.)
+                    let steep = 1.0 / (-c.slope[1]).max(0.35);
+                    let slope = [c.slope[0] * steep, c.slope[1], c.slope[2] * steep];
+                    let low = |i: &super::shadow::CasterInstance| {
+                        super::shadow::box_through(&i.world, i.min, i.size).0[1]
+                    };
+                    let feet = cell.instances.iter().map(low).fold(f32::MAX, f32::min);
+                    if !c.stands {
+                        log::trace!("shadow: {} is in the air: feet {feet}, ground {}", c.name, -c.ground);
+                    }
+                    self.shadow.quads.push(super::shadow::GroundQuad {
+                        corners: super::shadow::ground_quad(
+                            cell.place,
+                            c.ground,
+                            c.facing,
+                            slope,
+                            c.lift,
+                            cell.extent,
+                        ),
+                        uv,
+                        place: cell.place,
+                        facing: c.facing,
+                        extent: cell.extent,
+                        // (Of who stands, the ground: a lifted foot is no jump.)
+                        feet: if c.stands || feet > 1.0e6 { -c.ground } else { feet.max(-c.ground) },
+                        stands: c.stands,
+                        // (A step, and what the ground's slope makes over the sheet.)
+                        rise: 2.2
+                            + slope[0].hypot(slope[2]).min(1.5) * cell.extent[0].hypot(cell.extent[1]) * 0.5,
+                    });
+                }
                 None => {
                     if self.reported.insert("ground quad without a cell".to_owned()) {
                         log::error!(
@@ -2237,6 +2260,7 @@ impl FieldRenderer {
         // after the layers (668930, which moves the cluster there for good).
         let mut ground_own: Vec<GameOp> = Vec::new();
         let mut ground_after_layers = false;
+        let mut ground_shadows = super::post::GroundShadows::default();
         if let Some((mode, faraway)) = ground_mode {
             use super::shadow::GroundWorld;
             let layers = objects.prebg.is_some();
@@ -2244,6 +2268,12 @@ impl FieldRenderer {
                 self.shadow.ground_world = GroundWorld::Own;
             }
             let game = map.map_or(aerugo_formats::Game::Ffx, crate::assets::game_of_path);
+            // (Where the ground is drawn, the shadows are laid on it later; a painted map has only the sheets.)
+            let drawn = objects.prebg.is_none() && post.is_some_and(|p| p.broken_screen.is_none());
+            if drawn && self.shadow.ground_world != GroundWorld::None {
+                ground_shadows.map = Some(faraway);
+                ground_shadows.casts = std::mem::take(&mut self.shadow.quads);
+            }
             let quad_ops = match self.shadow.ground_world {
                 GroundWorld::None => Vec::new(),
                 _ => self.ground_quad_ops(
@@ -2513,6 +2543,7 @@ impl FieldRenderer {
                 apart_ops,
                 second_ops,
                 water,
+                ground_shadows,
                 &mut transient,
                 &mut ops,
             ),

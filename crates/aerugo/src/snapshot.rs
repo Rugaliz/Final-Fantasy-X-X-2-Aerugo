@@ -957,6 +957,8 @@ fn caster_source(
         facing: ch.f32(0x158),
         slope: [ch.f32(0x7c), ch.f32(0x80), ch.f32(0x84)],
         lift: ch.f32(0x17c),
+        // (Flag 0x80: not carried by the walk mesh; +0x824: its triangle; the game's heights go down.)
+        stands: ch.u32(0x194) & 0x80 == 0 && ch.u16(0x824) != 0xffff && ch.f32(0x16c) - ch.f32(0x10) < 2.0,
     })
 }
 
