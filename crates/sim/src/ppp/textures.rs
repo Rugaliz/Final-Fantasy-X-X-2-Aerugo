@@ -425,9 +425,15 @@ impl Lookup {
         }
         let boot = if self.boot_hidden { &[][..] } else { &self.boot[..] };
         let rest = if self.own { &self.magic_list } else { &self.map };
+        // A magic's own picture covers the ET's of the same page, as on the PS2, where a magic loads its pictures into video
+        // memory over what was there. The remaster takes the ET's (loaded first) unless its table or a rule below names the
+        // magic; it does so for some of them only, and the others show the ET's light veins: petals of the Magus Sisters'
+        // summoning (0511), and some thirty more with a picture of page 0x3ac0.
+        let of_page = |e: &Loaded| e.page == Some(q.page) && u32::from(e.format) == q.format;
+        let covered = self.own && self.magic_list.iter().any(of_page);
         let mut seen = 0;
-        for e in boot.iter().chain(rest.iter()) {
-            if e.page != Some(q.page) || u32::from(e.format) != q.format {
+        for (i, e) in boot.iter().chain(rest.iter()).enumerate() {
+            if !of_page(e) {
                 continue;
             }
             let Some(magic) = self.magic else { return Some(e.file.clone()) };
@@ -437,6 +443,7 @@ impl Lookup {
                 return Some(file.into());
             }
             match step(magic, self.variant, seen, q, e) {
+                Step::Take if covered && i < boot.len() => {}
                 Step::Take => return Some(e.file.clone()),
                 Step::PassFirst => seen = 1,
                 Step::PassCounted => seen += 1,
@@ -454,6 +461,29 @@ mod tests {
 
     fn ask(page: u32, width: u32, height: u32) -> Query {
         Query { page, format: 0x13, width, height }
+    }
+
+    /// (The PS2's file of the Sisters' summoning loads two petals at 0x3ac0; the remaster shows the ET's texture for them.)
+    #[test]
+    fn a_magics_own_picture_covers_the_ets() {
+        let own = "magic/15040_19_0_0_128_64.dds.phyre";
+        let l = |magic, own| Lookup {
+            boot: list("boot", &["15040_19_0_0_128_128.dds.phyre"]),
+            magic_list: list("magic", &["15040_19_0_0_128_64.dds.phyre"]),
+            magic: Some(magic),
+            own,
+            ..Lookup::default()
+        };
+        let name = |f: Option<Arc<str>>| f.map(|f| f.replace("/d3d11", ""));
+        for magic in [511, 589, 602, 0xa2] {
+            assert_eq!(name(l(magic, true).find(&ask(0x3ac0, 128, 64), None)).as_deref(), Some(own));
+        }
+        // Others' draws meanwhile, and a magic without one, still find the ET's.
+        let et = Some("boot/15040_19_0_0_128_128.dds.phyre");
+        assert_eq!(name(l(511, false).find(&ask(0x3ac0, 128, 128), None)).as_deref(), et);
+        let without =
+            Lookup { magic_list: list("magic", &["13312_19_0_0_128_64.dds.phyre"]), ..l(511, true) };
+        assert_eq!(name(without.find(&ask(0x3ac0, 128, 128), None)).as_deref(), et);
     }
 
     #[test]
