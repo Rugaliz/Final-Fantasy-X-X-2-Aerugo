@@ -47,8 +47,16 @@ jobs:
           grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
           grep -q "^## ${GITHUB_REF_NAME#v} " CHANGELOG.md
 
+      # Windows: the C++ runtime is built in, so that players need not install it.
       - name: Build
+        env:
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --release --locked -p aerugo --features sdl-from-source
+
+      - name: The Windows build needs no C++ runtime
+        if: runner.os == 'Windows'
+        run: |
+          if grep -qaiE "(MSVCP|VCRUNTIME)140(_1)?\.dll" "target/release/$NAME.exe"; then exit 1; fi
 
       - name: Pack
         run: |
