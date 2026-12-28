@@ -2835,14 +2835,15 @@ impl FieldView {
         // The steps gone by since the last picture.
         let now = snap.tick as f64 + f64::from(alpha);
         let gone = (now - std::mem::replace(&mut s.picture_at, now)).clamp(0.0, 8.0) as f32;
-        // With a shape of the scripts or the guide map on the screen (the 2D effects' list, PhyreScene +0x3860) the
+        // With a shape of the scripts or the guide map on the screen (the 2D effects' list, PhyreScene +0x3860), and with
+        // the title's band ([25d5ebc]), the
         // fades come after the whole 2D layer, and none while the game is paused; not in events 0x163 and 0x164
         // ([ccb9c4]) and not for the magics that fade the scene itself (668930 at 66a7bb, 66ac94).
         let fades_in_scene = aerugo_sim::ppp::vfx::fades_in_scene(geometry.magic);
         let fades_last = self.game
             && !fades_in_scene
             && !matches!(snap.event, 0x163 | 0x164)
-            && (!layer2d.shapes.is_empty() || layer2d.guide_map.is_some());
+            && (!layer2d.shapes.is_empty() || layer2d.guide_map.is_some() || layer2d.title_water.is_some());
         let post = crate::phyre::post::PostSettings {
             hdao,
             // The scene context's glow as the map's set-up left it (PhyreScene::setupPostProcessParams: the
@@ -3644,6 +3645,9 @@ fn message_canvas(
     prebg_onto(&mut canvas, layer2d, picture, over_scene);
     // The film overlay (63df70, from the main loop before the frame's other 2D draws).
     canvas.film(&layer2d.film);
+    if let Some(aerugo_sim::ui2d::UiCommand::Rect { a, b, image, fill }) = &layer2d.title_water {
+        canvas.quad(*a, *b, image.clone(), *fill);
+    }
     if black_margins {
         canvas.black_margins();
     }

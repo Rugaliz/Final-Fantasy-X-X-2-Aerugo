@@ -154,6 +154,8 @@ pub struct Layer2dSnapshot {
     pub guide_map: Option<std::sync::Arc<aerugo_sim::field::guide_map::Shown>>,
     /// The remaster's film overlay of this frame (the flashback events).
     pub film: Vec<aerugo_sim::ui2d::UiCommand>,
+    /// The title's band of fire and water.
+    pub title_water: Option<aerugo_sim::ui2d::UiCommand>,
     /// The running battle's screen.
     pub battle: Option<Box<aerugo_sim::battle::menu::view::MenuView>>,
     /// The main menu while it is up, and the remaster's language type (the menus move some words for some).
@@ -259,6 +261,7 @@ impl Layer2dSnapshot {
             ffx2_windows: st.ffx2_windows.tables.is_some().then(|| st.ffx2_windows.drawn.clone()),
             shapes: st.shapes.draws(&event.vm.memory, st.scene.unwrap_or(0)),
             film: st.globals.film.quads.clone(),
+            title_water: st.globals.title_water.quad.clone(),
             guide_map: st.guide_map.as_ref().and_then(|m| m.shown.clone()),
             battle: event
                 .running_battle()

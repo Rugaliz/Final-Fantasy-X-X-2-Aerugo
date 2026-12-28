@@ -977,6 +977,7 @@ pub fn register(n: &mut Natives<FieldState>) {
                 i = l;
             }
             g.pre_bg.display(i, true, g.scene);
+            g.globals.title_water.layer_shown(g.scene);
             Value::Int(1)
         }),
     );

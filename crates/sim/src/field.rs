@@ -56,6 +56,7 @@ pub mod text_build;
 pub mod text_space;
 pub mod texture_animation;
 pub mod texture_video;
+pub mod title_water;
 pub mod vibration;
 pub mod voice;
 pub mod walk_mesh;
@@ -564,6 +565,8 @@ pub struct Globals {
     pub screen: screen_fx::ScreenFx,
     /// The remaster's film overlay on the flashback events.
     pub film: film::Film,
+    /// The band of fire and water on the title.
+    pub title_water: title_water::TitleWater,
     /// DAT 018ded30: the number of the last map package read (yiResetObj keeps yiReset's file index): the
     /// field's map (save +4, MAPREG's 908630) or a battle's own map (its number & 0x3ff, MsBattleExe's step 8).
     pub map_package_number: u32,
@@ -595,6 +598,7 @@ impl Default for Globals {
             wave_switch: 0,
             screen: screen_fx::ScreenFx::default(),
             film: film::Film::default(),
+            title_water: Default::default(),
         }
     }
 }
@@ -4471,6 +4475,7 @@ impl Event {
         if self.state.pause.pausing {
             // (The main loop returns before the film's frame under the pause: no overlay is drawn.)
             self.state.globals.film.quads.clear();
+            self.state.globals.title_water.quad = None;
             pause::frame(&mut self.state, window_pad.0 & pause::START != 0);
             // (The scene's render goes on under the pause: UpdateTextureVideo sees the game's pause. The
             // effect list stays the last frame's.)
@@ -4701,6 +4706,7 @@ impl Event {
             let story =
                 self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
             film::frame(&mut self.state, story);
+            title_water::frame(&mut self.state);
             self.state.globals.screen.frame();
             // The message windows the scripts asked for; then the message module's frame.
             let calls = self
@@ -4815,6 +4821,7 @@ impl Event {
             sound::callbacks_step(&mut self.state, &self.vm.memory.script, &self.vm.memory.global[0]);
             // (The main loop's film frame does not run under a menu: no overlay is drawn.)
             self.state.globals.film.quads.clear();
+            self.state.globals.title_water.quad = None;
             self.state.globals.screen.frame();
             if results {
                 self.results_step(menu_held, menu_pressed);
@@ -4957,6 +4964,7 @@ impl Event {
         let story =
             self.vm.memory.global[0].get(0xbec..0xbee).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         film::frame(&mut self.state, story);
+        title_water::frame(&mut self.state);
         self.state.update();
         self.state.cloth_step(&self.vm.memory.global[0]);
         self.state.point_light_bodies();
