@@ -11,6 +11,7 @@ publish.workspace = true
 flate2.workspace = true
 log.workspace = true
 thiserror.workspace = true
+zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

@@ -4,6 +4,7 @@
 pub mod fs;
 pub mod install;
 pub mod lang;
+pub mod mods;
 pub mod ps2;
 pub mod vbf;
 pub mod vdf;
@@ -11,6 +12,7 @@ pub mod vdf;
 pub use fs::{Origin, Vfs, VfsError};
 pub use install::{ArchiveId, ArchiveStatus, GameId, Install};
 pub use lang::Language;
+pub use mods::Mods;
 pub use vbf::{Entry, VbfArchive, VbfError};
 
 /// Name of the environment variable that points tests and tools at a game installation.

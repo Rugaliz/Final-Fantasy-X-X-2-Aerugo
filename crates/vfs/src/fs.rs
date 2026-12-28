@@ -1,4 +1,4 @@
-//! The virtual file system: an ordered stack of sources (loose override folder, then archives),
+//! The virtual file system: an ordered stack of sources (the mods, a loose override folder, then archives),
 //! looked up with case-insensitive, slash-normalized paths.
 
 use std::collections::HashMap;
@@ -9,6 +9,7 @@ use thiserror::Error;
 
 use crate::install::{ArchiveId, Install};
 use crate::lang::{Language, localized_candidates};
+use crate::mods::{Change, Convert, Mods, Names};
 use crate::vbf::{VbfArchive, VbfError, normalize_path};
 
 #[derive(Debug, Error)]
@@ -42,6 +43,9 @@ pub enum Origin {
 /// Ordered set of file sources. Earlier sources win. Cloning shares the mounted archives.
 #[derive(Debug, Default, Clone)]
 pub struct Vfs {
+    /// Looked into before the sources.
+    mods: Arc<Mods>,
+    convert: Option<Arc<dyn Convert>>,
     sources: Vec<Source>,
     kept: Arc<Kept>,
 }
@@ -190,6 +194,29 @@ impl Vfs {
         self.sources.insert(0, Source::Loose(Arc::new(list_loose(&dir.into()))));
     }
 
+    /// Lay the mods in these folders over everything mounted so far; `convert` makes the changed files.
+    pub fn mount_mods(&mut self, folders: &[PathBuf], convert: Arc<dyn Convert>) {
+        if folders.is_empty() {
+            return;
+        }
+        let mut paths: Vec<String> = Vec::new();
+        for s in &self.sources {
+            match s {
+                Source::Loose(files) => paths.extend(files.keys().cloned()),
+                Source::Archive { archive, .. } => {
+                    paths.extend(archive.entries().iter().map(|e| normalize_path(&e.path)));
+                }
+            }
+        }
+        self.mods = Arc::new(Mods::scan(folders, &Names::new(paths.iter().map(String::as_str))));
+        self.convert = Some(convert);
+        self.kept = Arc::default();
+    }
+
+    pub fn mods(&self) -> &Mods {
+        &self.mods
+    }
+
     pub fn archives(&self) -> impl Iterator<Item = (Option<ArchiveId>, &Arc<VbfArchive>)> {
         self.sources.iter().filter_map(|s| match s {
             Source::Archive { id, archive } => Some((*id, archive)),
@@ -200,6 +227,9 @@ impl Vfs {
     /// Locate a file without reading it.
     pub fn locate(&self, path: &str) -> Option<Origin> {
         let norm = normalize_path(path);
+        if let Some(m) = self.mods.file(&norm) {
+            return Some(Origin::Loose(m.file().to_owned()));
+        }
         for s in &self.sources {
             match s {
                 Source::Loose(dir) => {
@@ -234,10 +264,15 @@ impl Vfs {
         }
     }
 
-    /// Read a whole file.
     /// Size of a file in bytes.
     pub fn size(&self, path: &str) -> Option<u64> {
         let norm = normalize_path(path);
+        if self.converted(&norm).is_some() {
+            return self.read(path).ok().map(|d| d.len() as u64);
+        }
+        if let Some(m) = self.mods.file(&norm) {
+            return m.len();
+        }
         for s in &self.sources {
             match s {
                 Source::Loose(dir) => {
@@ -259,14 +294,25 @@ impl Vfs {
     pub fn read_range(&self, path: &str, start: u64, len: u64) -> Result<Vec<u8>, VfsError> {
         let norm = normalize_path(path);
         trace_read(&norm);
+        if self.converted(&norm).is_some() {
+            let all = self.read(path)?;
+            let a = (start as usize).min(all.len());
+            let b = (start.saturating_add(len) as usize).min(all.len());
+            return Ok(all[a..b].to_vec());
+        }
+        if let Some(m) = self.mods.file(&norm) {
+            let failed = |source| VfsError::Io { path: m.file().to_owned(), source };
+            return m.read_range(start, len).map_err(failed);
+        }
         for s in &self.sources {
             match s {
                 Source::Loose(dir) => {
                     if let Some(p) = dir.get(&norm).cloned() {
-                        let all = std::fs::read(&p).map_err(|source| VfsError::Io { path: p, source })?;
-                        let a = (start as usize).min(all.len());
-                        let b = (start.saturating_add(len) as usize).min(all.len());
-                        return Ok(all[a..b].to_vec());
+                        let file = crate::mods::Source::Disk(p);
+                        return file.read_range(start, len).map_err(|source| {
+                            let path = file.file().to_owned();
+                            VfsError::Io { path, source }
+                        });
                     }
                 }
                 Source::Archive { archive, .. } => {
@@ -298,6 +344,7 @@ impl Vfs {
         self.kept.files.lock().unwrap_or_else(PoisonError::into_inner).forget_ahead();
     }
 
+    /// Read a whole file.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, VfsError> {
         let norm = normalize_path(path);
         trace_read(&norm);
@@ -309,7 +356,39 @@ impl Vfs {
         })
     }
 
+    /// The changes the mods make to a file, when it is one made anew from them (a sound bank's samples are looked up one by
+    /// one instead: see [`Mods::changes`]).
+    fn converted(&self, norm: &str) -> Option<(&[Change], &Arc<dyn Convert>)> {
+        let changes = self.mods.changes(norm);
+        (!changes.is_empty() && !norm.ends_with(".fsb")).then_some(changes).zip(self.convert.as_ref())
+    }
+
+    /// The file as the mods leave it. A change that cannot be made is reported, and the file is as it would be without.
     fn read_source(&self, path: &str, norm: &str) -> Result<Vec<u8>, VfsError> {
+        let base = match self.mods.file(norm) {
+            Some(m) => m.read().map_err(|source| VfsError::Io { path: m.file().to_owned(), source })?,
+            None => self.read_game(path, norm)?,
+        };
+        let Some((changes, convert)) = self.converted(norm) else { return Ok(base) };
+        let mut read = Vec::new();
+        for c in changes {
+            match c.source.read() {
+                Ok(d) => read.push((c, d)),
+                Err(e) => log::error!("mods: {}: {} does not read: {e}", c.from, c.name),
+            }
+        }
+        match convert.convert(norm, &base, &read) {
+            Ok(made) => Ok(made),
+            Err(e) => {
+                let names: Vec<String> =
+                    changes.iter().map(|c| format!("{} of {}", c.name, c.from)).collect();
+                log::error!("mods: {norm} stays as it is, for {} cannot be used: {e}", names.join(", "));
+                Ok(base)
+            }
+        }
+    }
+
+    fn read_game(&self, path: &str, norm: &str) -> Result<Vec<u8>, VfsError> {
         for s in &self.sources {
             match s {
                 Source::Loose(dir) => {
@@ -440,6 +519,53 @@ mod tests {
         assert!(matches!(vfs.locate("data/sub/file.txt"), Some(Origin::Loose(_))));
         assert_eq!(vfs.read("only").unwrap(), b"x");
         assert!(matches!(vfs.read("nothing"), Err(VfsError::NotFound(_))));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Whole files and changed ones, each as the mods leave it; what cannot be made leaves the game's file.
+    #[test]
+    fn mods_are_laid_over_the_game() {
+        #[derive(Debug)]
+        struct Join;
+        impl Convert for Join {
+            fn convert(
+                &self,
+                _: &str,
+                base: &[u8],
+                changes: &[(&Change, Vec<u8>)],
+            ) -> Result<Vec<u8>, String> {
+                let all: Vec<u8> =
+                    changes.iter().fold(base.to_vec(), |all, (_, d)| [&all[..], b"+", d].concat());
+                if all.ends_with(b"bad") { Err("bad".into()) } else { Ok(all) }
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("aerugo-vfs-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (p, d) in [
+            ("mods/a/ffx_data/movie.webm", "a's movie"),
+            ("mods/a/kernel/command.csv", "a"),
+            ("mods/b/kernel/command.csv", "b"),
+            ("mods/b/item.csv", "bad"),
+        ] {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, d).unwrap();
+        }
+        let archive_path = dir.join("m.vbf");
+        let files = [
+            ("ffx_ps2/kernel/command.bin", b"game".to_vec()),
+            ("ffx_ps2/kernel/item.bin", b"items".to_vec()),
+        ];
+        std::fs::write(&archive_path, crate::vbf::test_archive::build(&files)).unwrap();
+        let mut vfs = Vfs::new();
+        vfs.mount_archive(VbfArchive::open(&archive_path).unwrap());
+        vfs.mount_mods(&crate::mods::folders_in(&dir), Arc::new(Join));
+        assert_eq!(vfs.read("FFX_PS2/kernel/command.bin").unwrap(), b"game+a+b");
+        assert_eq!(vfs.size("ffx_ps2/kernel/command.bin"), Some(8));
+        assert_eq!(vfs.read_range("ffx_ps2/kernel/command.bin", 5, 100).unwrap(), b"a+b");
+        assert_eq!(vfs.read("ffx_ps2/kernel/item.bin").unwrap(), b"items");
+        assert_eq!(vfs.read_range("ffx_data/movie.webm", 4, 5).unwrap(), b"movie");
+        assert!(matches!(vfs.locate("ffx_data/movie.webm"), Some(Origin::Loose(_))));
         std::fs::remove_dir_all(dir).ok();
     }
 
