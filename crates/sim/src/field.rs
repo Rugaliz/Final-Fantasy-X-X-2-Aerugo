@@ -4008,6 +4008,25 @@ fn push_apart(a: &mut crate::chr::Chr, b: &mut crate::chr::Chr, r: f32, d: f32) 
     1
 }
 
+/// The airship's map of Spira, whose layers hold the buttons and the places' names as pictures.
+const AIRSHIP_MAP: &str = "hiku21";
+
+/// graphicFieldMapLoad (640230): the airship's map in the language's own pictures; the others draw the Japanese.
+fn airship_map(language_type: u32) -> Option<&'static str> {
+    Some(match language_type {
+        1 => "hiku22",
+        2 => "hiku24",
+        3 => "hiku26",
+        4 => "hiku23",
+        5 => "hiku25",
+        9 => "hiku29",
+        10 => "hiku28",
+        11 => "hiku30",
+        18 => "hiku27",
+        _ => return None,
+    })
+}
+
 pub fn map_id(path: &str) -> u32 {
     let (Some(i), Some(j)) = (path.find("jppc/"), path.find("bin/")) else { return 0 };
     let Some(part) = path.get(i + 4..j) else { return 0 };
@@ -4178,6 +4197,14 @@ impl Event {
                 .then(|| format!("ffx_ps2/ffx/master/jppc/map/{}/{}/bin/mapout.vpa", &name[..4], &name[..6]))
         });
         state.language_type = language_type(lang);
+        // (The drawn map alone goes by the language; the walk mesh and the map's number stay the first one's.)
+        if game == Game::Ffx
+            && let Some(own) = state.language_type.and_then(airship_map)
+        {
+            for path in [&mut map_model, &mut map_layers].into_iter().flatten() {
+                *path = path.replace(AIRSHIP_MAP, own);
+            }
+        }
         state.language_region = language_region(lang);
         state.voice.master_version = state.language_region;
         state.voice.game = Some(game);
@@ -10112,5 +10139,29 @@ mod tests {
         assert!(vfs.read(&t.event_script(371).unwrap()).is_ok());
         assert!(chr_listed(&vfs, Game::Ffx, 0x0001));
         assert!(chr_listed(&vfs, Game::Ffx, 0x6004));
+    }
+
+    /// The airship's map is drawn in the player's language, and every language's is there.
+    #[test]
+    fn the_airships_map_speaks_the_language() {
+        let Some(inst) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = Vfs::new();
+        vfs.mount_install(&inst).unwrap();
+        let path = "ffx_ps2/ffx/master/jppc/event/obj/hi/hiku2100/hiku2100.ebp";
+        for (lang, map) in [
+            (Language::English, "hiku22"),
+            (Language::German, "hiku23"),
+            (Language::French, "hiku24"),
+            (Language::Italian, "hiku25"),
+            (Language::Spanish, "hiku26"),
+            (Language::Japanese, "hiku21"),
+        ] {
+            let ev = Event::load(&vfs, Game::Ffx, path, lang).unwrap();
+            for p in [ev.map_model.as_ref(), ev.map_layers.as_ref()].into_iter().flatten() {
+                assert!(p.contains(&format!("/{map}/")) && p.ends_with(&format!("{map}.dae.phyre")), "{p}");
+                assert!(vfs.size(p).is_some(), "{p}");
+            }
+            assert!(ev.state.walk_mesh.is_some() || lang != Language::English);
+        }
     }
 }

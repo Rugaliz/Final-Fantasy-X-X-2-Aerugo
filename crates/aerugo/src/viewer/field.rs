@@ -2952,6 +2952,21 @@ impl FieldView {
             let area = centred_16_9(px);
             // The event's 2D shapes (the credits), from the event's texture folder.
             let shapes = &layer2d.shapes;
+            let picture = if title || over_scene && layer2d.prebg_on {
+                shown_prebg(layer2d, &s.prebg)
+            } else {
+                Vec::new()
+            };
+            let black = title && !picture.is_empty() || backdrop.is_some() && layer2d.prebg_cropped;
+            // (With the map's own pictures up they come first, the shapes over them: the airship's search.)
+            let pictures_first = self.game && !shapes.is_empty() && !picture.is_empty();
+            if pictures_first {
+                let mut canvas = aerugo_sim::ui2d::Canvas::in_window(area, px);
+                prebg_onto(&mut canvas, layer2d, &picture, over_scene);
+                let canvas = self.glides.show("pictures", canvas, glide);
+                let code = self.lang.code();
+                s.ui.draw(vfs, renderer, &mut s.phyre.programs, &canvas, code, px, area, &mut frame);
+            }
             if !shapes.is_empty() {
                 let dir = aerugo_sim::field::shapes::texture_folder(&s.path, self.lang).unwrap_or_default();
                 s.phyre.draw_2d_shapes(vfs, renderer, shapes, &dir, px, area, &mut frame);
@@ -2968,16 +2983,10 @@ impl FieldView {
                     .find_map(|p| vfs.read(p).ok().and_then(|d| aerugo_formats::ftc::Ftc::parse(&d).ok()))
                 });
                 if let Some(font) = font.as_ref() {
-                    let picture = if title || over_scene && layer2d.prebg_on {
-                        shown_prebg(layer2d, &s.prebg)
-                    } else {
-                        Vec::new()
-                    };
-                    let black = title && !picture.is_empty() || backdrop.is_some() && layer2d.prebg_cropped;
                     let icons = aerugo_sim::button_icons::ButtonIcons { pad: self.pad_in_use };
                     let (canvas, drawn) = message_canvas(
                         layer2d,
-                        &picture,
+                        if pictures_first { &[] } else { &picture },
                         over_scene,
                         black,
                         font,
@@ -3576,16 +3585,7 @@ fn message_canvas(
     let mut canvas = aerugo_sim::ui2d::Canvas::in_window(px, window);
     let mut drawn = Vec::new();
     // (They go under the windows; the remaster draws them first, into its prerender scene.)
-    for q in picture {
-        let Some(l) = layer2d.prebg_layers.get(q.layer) else { continue };
-        let alpha = l.alpha.unwrap_or(0x80).clamp(0, 0xff) as u8;
-        let ([sx, sy], [mx, my]) = l.node.pixels();
-        let rect = [q.rect[0] * sx + mx, q.rect[1] * sy + my, q.rect[2] * sx + mx, q.rect[3] * sy + my];
-        let animated = layer2d.prebg_animations.as_ref().and_then(|a| a.texture(&q.animation));
-        let texture = animated.map_or_else(|| q.texture.clone(), str::to_owned);
-        let bias = (!over_scene).then_some(0.0);
-        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(texture), rect, q.uv, alpha, bias);
-    }
+    prebg_onto(&mut canvas, layer2d, picture, over_scene);
     // The film overlay (63df70, from the main loop before the frame's other 2D draws).
     canvas.film(&layer2d.film);
     if black_margins {
@@ -3627,6 +3627,25 @@ fn message_canvas(
         help_draw(&mut canvas, help, font, layer2d.language_type);
     }
     (canvas, drawn)
+}
+
+/// The map's picture layers, each at its place and size, its texture as animated.
+fn prebg_onto(
+    canvas: &mut aerugo_sim::ui2d::Canvas,
+    layer2d: &crate::snapshot::Layer2dSnapshot,
+    picture: &[&PreBgQuad],
+    over_scene: bool,
+) {
+    for q in picture {
+        let Some(l) = layer2d.prebg_layers.get(q.layer) else { continue };
+        let alpha = l.alpha.unwrap_or(0x80).clamp(0, 0xff) as u8;
+        let ([sx, sy], [mx, my]) = l.node.pixels();
+        let rect = [q.rect[0] * sx + mx, q.rect[1] * sy + my, q.rect[2] * sx + mx, q.rect[3] * sy + my];
+        let animated = layer2d.prebg_animations.as_ref().and_then(|a| a.texture(&q.animation));
+        let texture = animated.map_or_else(|| q.texture.clone(), str::to_owned);
+        let bias = (!over_scene).then_some(0.0);
+        canvas.prebg_layer(aerugo_sim::ui2d::Image::Asset(texture), rect, q.uv, alpha, bias);
+    }
 }
 
 /// The help screens' frame (76f850's draws, in order): texts (8e52e0), the sprite sheet's cells (774cb0 through

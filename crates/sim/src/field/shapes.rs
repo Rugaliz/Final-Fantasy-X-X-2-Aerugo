@@ -185,7 +185,7 @@ impl Shapes {
     }
 
     /// The frame's draws (011a set, drawing on): every slot that is on with data and a visible alpha, at its
-    /// current frame (scene 0x17e draws only slots 5, 0xb, 0x11, 0x15); frames whose shape has no pieces are
+    /// current frame (scene 0x17e, the airship's map, leaves out slots 5, 0xb, 0x11 and 0x15: digits its script never places); frames whose shape has no pieces are
     /// left out. The rectangle-piece layout is read (flag bit 3 clear).
     pub fn draws(&self, mem: &Memory, scene: u16) -> Vec<ShapeDraw2d> {
         let mut out = Vec::new();
@@ -197,7 +197,7 @@ impl Shapes {
             _ => 0,
         };
         for (i, s) in self.slots.iter().enumerate() {
-            if scene == 0x17e && !matches!(i, 5 | 0xb | 0x11 | 0x15) {
+            if scene == 0x17e && matches!(i, 5 | 0xb | 0x11 | 0x15) {
                 continue;
             }
             let Some(data) = s.data.filter(|_| s.on) else { continue };
@@ -387,6 +387,27 @@ mod tests {
     }
 
     /// A match's sheet is there for every western language under the name its shapes ask for (a sheet 128 high asks as 8).
+    /// The airship's map (scene 0x17e) leaves out the four digits its script never places, and only there.
+    #[test]
+    fn the_airships_map_leaves_out_four_digits() {
+        // One frame that loops, its shape at 0x18 with one piece.
+        let mut script = vec![0u8; 0x80];
+        script[4..6].copy_from_slice(&1i16.to_le_bytes());
+        script[0x10..0x12].copy_from_slice(&0x18i16.to_le_bytes());
+        script[0x14] = 0x80;
+        script[0x1a..0x1c].copy_from_slice(&1i16.to_le_bytes());
+        script[0x1c..0x20].copy_from_slice(&0x30u32.to_le_bytes());
+        let mem = Memory::new(script, 0);
+        let mut s = Shapes { base: Some(Place::Script(0)), ..Shapes::default() };
+        for slot in &mut s.slots[..22] {
+            slot.on = true;
+            slot.data = Some(Place::Script(0));
+        }
+        let shown = |scene| s.draws(&mem, scene).iter().map(|d| d.slot).collect::<Vec<_>>();
+        assert_eq!(shown(0x100), (0..22).collect::<Vec<_>>());
+        assert_eq!(shown(0x17e), (0..22).filter(|i| ![5, 11, 17, 21].contains(i)).collect::<Vec<_>>());
+    }
+
     #[test]
     fn the_matches_have_their_sheets() {
         use aerugo_vfs::Language::*;
