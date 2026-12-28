@@ -17,8 +17,7 @@ use crate::renderer::image_barrier;
 const WIDTH: u32 = 172;
 const HEIGHT: u32 = 72;
 const BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
-const NONE: AtomicU32 = AtomicU32::new(0);
-static SAID: [AtomicU32; 4] = [NONE; 4];
+static SAID: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 /// What the program knows of the picture it draws next.
 pub fn say(at: usize, value: u32) {
