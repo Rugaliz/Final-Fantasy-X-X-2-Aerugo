@@ -5,24 +5,27 @@ An open-source, from-scratch engine reimplementation of **FINAL FANTASY X | X-2 
 Aerugo reads the game data from your own installed copy of the Steam release and runs it with a new engine:
 a Vulkan renderer, SDL3 for windowing, input and audio, and a faithful reimplementation of the game logic.
 
-> **Status: in development.** The early part of FINAL FANTASY X can be played, battles included; the game has not
-> been played through to the end yet. FINAL FANTASY X-2 is at its very first steps. There are no ready-made builds
-> yet: see [Building](#building).
+> **Status: in development.** FINAL FANTASY X can be played, but nobody has played it through to the end yet: after the
+> early game it has only been run and checked by machine. FINAL FANTASY X-2 is at its very first steps. Ready-made
+> builds are under [Releases](https://github.com/Rugaliz/Final-Fantasy-X-X-2-Aerugo/releases); what is new in each is
+> in [CHANGELOG.md](CHANGELOG.md).
 
 ## What works
 
 **FINAL FANTASY X**
 
 - The field: story scenes with voices and movies, walking, talking, treasure, shops, save spheres, the maps' effects.
-- Battles: the party's and the enemies' commands, overdrives, aeons and their summonings, results.
+- Battles: the party's and the enemies' commands, overdrives, aeons and their summonings, results, and the effects of
+  all the spells and attacks the game can open.
+- Blitzball, the Cloisters of Trials, the Monster Arena.
 - The menus, the Sphere Grid, the tutorials, saving and loading (saves of the original release can be read).
 - Smooth motion at the display's rate, wide screens, picture settings, keyboard and gamepads.
 
 Still missing or not tried:
 
-- Some of the later spells' and attacks' effects are not drawn yet (about one effect file in ten is left).
-- Every map and battle has been run automatically, but only the early game has been played by hand. Expect faults
-  after it. A Blitzball match runs, but nobody has played one yet, and part of its display is drawn wrongly.
+- Only the early game, up to the S.S. Winno, has been played by hand. Every map and battle after it has been run
+  automatically, Blitzball matches and the trials included. Expect faults there, and keep several saves.
+- The Windows build is compiled and tested automatically, but nobody has played with it yet.
 - Text and voices: the Western languages come first; Japanese, Korean and Chinese text follow later.
 
 **FINAL FANTASY X-2**: the first fields open, with their scenes, messages and people to talk to. No battles, no sound.
@@ -45,6 +48,12 @@ If something looks or behaves differently from the original, please open an issu
 Aerugo contains **no game data**. It needs the Steam release of *FINAL FANTASY X/X-2 HD Remaster*
 installed on your machine; it finds the installation automatically or you can point it at the folder.
 Please do not open issues asking for game files.
+
+## Installing a release
+
+Unpack the archive anywhere and start `final_fantasy_x_x-2_aerugo` (on Windows `final_fantasy_x_x-2_aerugo.exe`). It
+needs a graphics card and driver with Vulkan 1.3; SDL3 is built in. The Linux build needs glibc 2.39 or newer (Ubuntu
+24.04, Fedora 40 or later). If the game is not found by itself, choose its folder in the launcher or put the executable into it.
 
 ## Building
 
