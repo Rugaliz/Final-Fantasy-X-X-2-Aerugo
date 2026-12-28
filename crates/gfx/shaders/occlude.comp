@@ -93,8 +93,8 @@ bool in_a_crack(ivec2 to, float z) {
     float before = z * 0.996 - 0.05;
     for (int k = 0; k < 4; k++) {
         ivec2 way = k == 0 ? ivec2(1, 0) : (k == 1 ? ivec2(0, 1) : (k == 2 ? ivec2(1, 1) : ivec2(1, -1)));
-        float a = min(distance_at(to + way), distance_at(to + way * 2));
-        float b = min(distance_at(to - way), distance_at(to - way * 2));
+        float a = min(distance_at(to + way), min(distance_at(to + way * 2), distance_at(to + way * 3)));
+        float b = min(distance_at(to - way), min(distance_at(to - way * 2), distance_at(to - way * 3)));
         if (a < before && b < before) {
             return true;
         }
@@ -204,20 +204,35 @@ float lit(vec2 at, vec3 p, vec3 n, float z, bool character) {
 
 void main() {
     size = textureSize(sampler2D(depth_texture, any_sampler), 0);
-    ivec2 to = ivec2(gl_GlobalInvocationID.xy);
-    if (to.x >= size.x || to.y >= size.y) {
+    // One point of each four is looked at: by turns the nearest and the farthest, so that both sides of an edge are known when
+    // `spread.comp` gives each point its own.
+    ivec2 half_to = ivec2(gl_GlobalInvocationID.xy);
+    if (half_to.x >= (size.x + 1) / 2 || half_to.y >= (size.y + 1) / 2) {
         return;
+    }
+    bool nearest = ((half_to.x + half_to.y) & 1) == 0;
+    ivec2 to = half_to * 2;
+    float which = 0.0;
+    float best = distance_at(to);
+    for (int k = 1; k < 4; k++) {
+        ivec2 p = min(half_to * 2 + ivec2(k & 1, k >> 1), size - ivec2(1, 1));
+        float d = distance_at(p);
+        if (nearest ? d < best : d > best) {
+            best = d;
+            to = p;
+            which = float(k);
+        }
     }
     vec4 mark = texelFetch(sampler2D(normal_texture, any_sampler), to, 0);
     vec2 at = vec2(to) + 0.5;
     float z = distance_at(to);
     if (scene.reach.w > 0.5) {
-        imageStore(to_image, to, vec4(scene.reach.w > 1.5 ? fract(z / 25.0) * 0.8 + 0.1 : mark.g, z, 1.0, 1.0));
+        imageStore(to_image, half_to, vec4(scene.reach.w > 1.5 ? fract(z / 25.0) * 0.8 + 0.1 : mark.g, z, 1.0, which));
         return;
     }
     if (scene.reach.w < 0.0) {
         vec3 shown = surface(to, at, point(at, z), mark.rgb) * 0.5 + 0.5;
-        imageStore(to_image, to, vec4(scene.reach.w < -2.5 ? shown.z : (scene.reach.w < -1.5 ? shown.y : shown.x), z, 1.0, 1.0));
+        imageStore(to_image, half_to, vec4(scene.reach.w < -2.5 ? shown.z : (scene.reach.w < -1.5 ? shown.y : shown.x), z, 1.0, which));
         return;
     }
     float fade = clamp((scene.range.w - z) / max(scene.range.w - scene.range.z, 0.01), 0.0, 1.0);
@@ -238,5 +253,5 @@ void main() {
         open = mix(1.0, open, fade);
         way = mix(1.0, lit(at, p, n, z, mark.a < 0.55), fade);
     }
-    imageStore(to_image, to, vec4(open, z, way, 1.0));
+    imageStore(to_image, half_to, vec4(open, z, way, which));
 }

@@ -16,15 +16,18 @@ pub enum Filter {
     Occlude,
     /// Reads what [`Filter::Occlude`] made and the normals.
     Soften,
+    /// Reads that, the normals and the depth: from half the size to the whole.
+    Spread,
     /// Reads the scene's depth, the water's, the water's mask, and the picture without the water and with it.
     Reflect,
     /// Reads the depth, the normals and a shadow picture; adds to what is there.
     Cast,
 }
 
-const ALL: [(Filter, &[u8]); 4] = [
+const ALL: [(Filter, &[u8]); 5] = [
     (Filter::Occlude, include_bytes!(concat!(env!("OUT_DIR"), "/occlude.comp.spv"))),
     (Filter::Soften, include_bytes!(concat!(env!("OUT_DIR"), "/soften.comp.spv"))),
+    (Filter::Spread, include_bytes!(concat!(env!("OUT_DIR"), "/spread.comp.spv"))),
     (Filter::Reflect, include_bytes!(concat!(env!("OUT_DIR"), "/reflect.comp.spv"))),
     (Filter::Cast, include_bytes!(concat!(env!("OUT_DIR"), "/cast.comp.spv"))),
 ];

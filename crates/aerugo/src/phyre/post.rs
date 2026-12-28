@@ -233,8 +233,11 @@ pub struct PostChain {
     wave_step: Option<u64>,
     /// The enlarged picture's targets and their size.
     upscaled: Option<((u32, u32), [TargetHandle; 2])>,
-    /// Aerugo's own occlusion's targets and their size.
+    /// Aerugo's own occlusion's targets, half the picture's size, and their size; the light it and the ground shadows make.
     occluded: Option<((u32, u32), [TargetHandle; 2])>,
+    light: Option<((u32, u32), [TargetHandle; 1])>,
+    /// The depth this picture has already in a target of its own with one value a point: from where, and where.
+    plain: Option<[TargetHandle; 2]>,
     /// The water's surface: its depth as drawn, with one value a point, and the picture with what it mirrors.
     surface: Option<((u32, u32, u32), [TargetHandle; 3])>,
 }
@@ -383,19 +386,28 @@ impl PostChain {
 
     /// The targets for the enlarged picture: between its two passes, and the finished one.
     fn upscale_targets(&mut self, renderer: &mut Renderer, size: (u32, u32)) -> Option<[TargetHandle; 2]> {
-        Self::pair(&mut self.upscaled, renderer, size)
+        Self::made(&mut self.upscaled, renderer, size)
     }
 
-    fn occlusion_targets(&mut self, renderer: &mut Renderer, size: (u32, u32)) -> Option<[TargetHandle; 2]> {
-        Self::pair(&mut self.occluded, renderer, size)
+    fn occlusion_targets(
+        &mut self,
+        renderer: &mut Renderer,
+        (w, h): (u32, u32),
+    ) -> Option<[TargetHandle; 2]> {
+        Self::made(&mut self.occluded, renderer, (w.div_ceil(2), h.div_ceil(2)))
     }
 
-    /// Two targets of half floats, made when first asked for or when the size is another.
-    fn pair(
-        kept: &mut Option<((u32, u32), [TargetHandle; 2])>,
+    /// The light that a picture is multiplied with.
+    fn light_target(&mut self, renderer: &mut Renderer, size: (u32, u32)) -> Option<TargetHandle> {
+        Self::made(&mut self.light, renderer, size).map(|[t]| t)
+    }
+
+    /// Targets of half floats, made when first asked for or when the size is another.
+    fn made<const N: usize>(
+        kept: &mut Option<((u32, u32), [TargetHandle; N])>,
         renderer: &mut Renderer,
         (width, height): (u32, u32),
-    ) -> Option<[TargetHandle; 2]> {
+    ) -> Option<[TargetHandle; N]> {
         if let Some((size, t)) = *kept {
             if size == (width, height) {
                 return Some(t);
@@ -409,7 +421,11 @@ impl PostChain {
                 .map_err(|e| log::warn!("half float target: {e:#}"))
                 .ok()
         };
-        let t = [make()?, make()?];
+        let mut t = Vec::with_capacity(N);
+        for _ in 0..N {
+            t.push(make()?);
+        }
+        let t: [TargetHandle; N] = t.try_into().ok()?;
         *kept = Some(((width, height), t));
         Some(t)
     }
@@ -441,6 +457,9 @@ impl PostChain {
     fn drop_targets(&mut self, renderer: &mut Renderer) {
         if let Some((_, t)) = self.surface.take() {
             t.into_iter().for_each(|h| renderer.destroy_target(h));
+        }
+        if let Some((_, [light])) = self.light.take() {
+            renderer.destroy_target(light);
         }
         for (_, t) in [self.upscaled.take(), self.occluded.take()].into_iter().flatten() {
             t.into_iter().for_each(|h| renderer.destroy_target(h));
@@ -634,6 +653,10 @@ impl PostChain {
         if msaa <= 1 {
             return from;
         }
+        if self.plain == Some([from, to]) {
+            return to;
+        }
+        self.plain = Some([from, to]);
         self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
         self.pass(
             vfs,
@@ -1563,11 +1586,12 @@ impl PostChain {
             );
         }
         ops.push(GameOp::Mark("resolve"));
+        self.plain = None;
         ops.push(resolve(color, t.resolved));
         ops.push(resolve(normal_ms, t.normal));
         // Aerugo's own: the characters' shadows on what is drawn beneath them.
         if let Some(map) = ground.map
-            && let Some([_, light]) = self.occlusion_targets(renderer, full)
+            && let Some(light) = self.light_target(renderer, full)
         {
             let casts: Vec<_> = ground.casts.iter().filter_map(|c| cast_scene(scene, c, full)).collect();
             if !casts.is_empty() {
@@ -1608,26 +1632,7 @@ impl PostChain {
         ops.push(GameOp::Mark("ambient occlusion"));
         // HDAO, after the depth resolve (only with 2, 4 or 8 samples).
         if s.hdao > 0 && s.broken_screen.is_none() && matches!(msaa, 2 | 4 | 8) {
-            let depth_name = format!("DepthBuffer{msaa}");
-            let depth_pass = format!("ResolveDepthBuffer{msaa}");
-            self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
-            self.pass(
-                vfs,
-                renderer,
-                programs,
-                game,
-                "copybuffer",
-                &depth_pass,
-                "copy",
-                &[(&depth_name, tex(depth_ms))],
-                TargetRef::Target(t.depth),
-                None,
-                full,
-                Shape::Triangle,
-                scene,
-                an,
-                ops,
-            );
+            self.plain_depth(vfs, renderer, programs, game, depth_ms, t.depth, msaa, full, scene, an, ops);
             let rings = match s.hdao {
                 1 => 6,
                 2 => 12,
@@ -1730,31 +1735,19 @@ impl PostChain {
         }
         if (s.own_occlusion || s.contact_shadows)
             && s.broken_screen.is_none()
-            && let Some([between, light]) = self.occlusion_targets(renderer, full)
+            && let (Some([made, softened]), Some(light)) =
+                (self.occlusion_targets(renderer, full), self.light_target(renderer, full))
         {
             ops.push(GameOp::Mark("own occlusion"));
             let depth = self
                 .plain_depth(vfs, renderer, programs, game, depth_ms, t.depth, msaa, full, scene, an, ops);
             use aerugo_gfx::filter::Filter;
             let told = occlusion_scene(scene, s);
-            ops.push(GameOp::Filter {
-                filter: Filter::Occlude,
-                reads: vec![depth, t.normal],
-                dst: light,
-                told,
-                area: None,
-            });
-            for (from, dst, round) in
-                [(light, between, [1.0, 0.0, 2.0, 0.0]), (between, light, [3.0, 1.0, 1.0, 0.0])]
-            {
-                ops.push(GameOp::Filter {
-                    filter: Filter::Soften,
-                    reads: vec![from, t.normal],
-                    dst,
-                    told: aerugo_gfx::filter::told(&[round]),
-                    area: None,
-                });
-            }
+            let half = |(filter, reads, dst, told)| GameOp::Filter { filter, reads, dst, told, area: None };
+            ops.push(half((Filter::Occlude, vec![depth, t.normal], made, told)));
+            ops.push(half((Filter::Soften, vec![made, t.normal], softened, Vec::new())));
+            let told = aerugo_gfx::filter::told(&[[scene.near, scene.far, 0.0, 0.0]]);
+            ops.push(half((Filter::Spread, vec![softened, t.normal, depth], light, told)));
             // (The game's own last step: the picture times the light.)
             self.pass(
                 vfs,
