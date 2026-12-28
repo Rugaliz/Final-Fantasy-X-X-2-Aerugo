@@ -15,8 +15,8 @@
 - **FreeSync / G-Sync** comes on where it did not: the full-screen window could be left a little shorter than the display. With it the
   game no longer waits for the display while the display waits for the game, which made pictures late, the more so the busier the
   card was.
-- **Contact shadows** have soft edges, and the **full ambient occlusion** no longer shows triangles on clothes and skin, nor dotted
-  lines where two pieces of the scenery meet.
+- **Contact shadows** have soft edges, and the **full ambient occlusion** no longer shows triangles on clothes and skin, dotted
+  lines where two pieces of the scenery meet, nor specks along hair, ribbons, chains and other thin things.
 - Weapons held in scenes move as in battle: the Brotherhood's tassels hang instead of standing out stiffly.
 - Lulu puts her doll away after the fight on the Al Bhed's ship.
 - The line about holding cancel to skip a scene stays away until cancel is pressed. Cancel held from before the scene does not

@@ -5,6 +5,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform texture2D from_texture;
 layout(set = 0, binding = 1) uniform texture2D normal_texture;
 layout(set = 0, binding = 2) uniform texture2D depth_texture;
+layout(set = 0, binding = 3) uniform texture2D picture;
 layout(set = 0, binding = 6) uniform sampler any_sampler;
 layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D to_image;
 layout(push_constant) uniform Scene {
@@ -13,6 +14,10 @@ layout(push_constant) uniform Scene {
 } scene;
 
 ivec2 size;
+
+vec3 colour_at(ivec2 p) {
+    return texelFetch(sampler2D(picture, any_sampler), clamp(p, ivec2(0, 0), size - ivec2(1, 1)), 0).rgb;
+}
 
 float distance_at(ivec2 p) {
     float d = texelFetch(sampler2D(depth_texture, any_sampler), clamp(p, ivec2(0, 0), size - ivec2(1, 1)), 0).r;
@@ -54,6 +59,9 @@ void main() {
     vec2 nearest = vec2(1.0);
     vec2 lightest = vec2(0.0);
     float off_by = 1.0e9;
+    // What lies beside it, on another surface.
+    float beside = 0.0;
+    float others = 0.0;
     for (int k = 0; k < 9; k++) {
         int which = int(s[k].w + 0.5);
         ivec2 p = clamp((about + ivec2(k % 3 - 1, k / 3 - 1)) * 2 + ivec2(which & 1, which >> 1), ivec2(0, 0), size - ivec2(1, 1));
@@ -66,6 +74,12 @@ void main() {
             nearest = s[k].xz;
         }
         float near = max(1.0 - off_surface / (z * 0.01 + 0.05), 0.0);
+        // (A ribbon on a sleeve is hardly off it.)
+        if (off_surface > z * 0.0015 + 0.02) {
+            float v = exp(-dot(off, off) * 0.22);
+            beside += s[k].x * s[k].z * v;
+            others += v;
+        }
         if (near <= 0.0) {
             continue;
         }
@@ -77,5 +91,21 @@ void main() {
     // (A seam between two pieces of the scenery takes no shade of its own.)
     nearest = own.a < 0.55 ? nearest : lightest;
     vec2 found = mix(nearest, sum / max(all, vec2(1.0e-5)), smoothstep(vec2(0.0), vec2(0.02), all));
-    imageStore(to_image, there, vec4(found.x * found.y, z, 0.0, 1.0));
+    float light = found.x * found.y;
+    // At an outline the point's colour is of both sides, and so is its shade: else a ribbon or a chain before something shaded
+    // gets a rim of light dots. How much is of the other side its colour tells, between those of the points before and behind the
+    // edge (as in rays/apply.wgsl).
+    if (others > 0.0) {
+        bool sideways = max(abs(left), abs(right)) - 2.0 * abs(dx) > max(abs(up), abs(down)) - 2.0 * abs(dy);
+        vec2 ends = sideways ? vec2(left, right) : vec2(up, down);
+        float jump = max(abs(ends.x), abs(ends.y)) - 2.0 * min(abs(ends.x), abs(ends.y));
+        if (jump > z * 0.0015 + 0.02) {
+            ivec2 way = (sideways ? ivec2(1, 0) : ivec2(0, 1)) * (abs(ends.x) > abs(ends.y) ? -1 : 1);
+            vec3 within = colour_at(to - way);
+            vec3 apart = colour_at(to + way * 2) - within;
+            float share = clamp(dot(colour_at(to) - within, apart) / max(dot(apart, apart), 0.002), 0.0, 1.0);
+            light = mix(light, beside / others, share);
+        }
+    }
+    imageStore(to_image, there, vec4(light, z, 0.0, 1.0));
 }

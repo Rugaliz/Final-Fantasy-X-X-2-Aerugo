@@ -173,6 +173,8 @@ pub struct FieldView {
     scripted: Option<ScriptedInput>,
     /// `AERUGO_TURBO`: steps per drawn frame, and the steps run so far (the shots' clock then).
     turbo: Option<u32>,
+    /// `AERUGO_TURBO=<n>,<step>`: from that step on one a frame (to look at pictures that follow each other).
+    turbo_until: Option<u64>,
     steps_run: u64,
     /// The 2D lists' ways between the steps.
     glides: crate::glide::Glides,
@@ -514,7 +516,11 @@ impl FieldView {
             select_before: false,
             seen_steps: 0,
             scripted: std::env::var("AERUGO_INPUT").ok().map(|s| ScriptedInput::parse(&s)),
-            turbo: std::env::var("AERUGO_TURBO").ok().and_then(|n| n.parse().ok()).filter(|&n| n > 0),
+            turbo: std::env::var("AERUGO_TURBO")
+                .ok()
+                .and_then(|n| n.split(',').next()?.parse().ok())
+                .filter(|&n| n > 0),
+            turbo_until: std::env::var("AERUGO_TURBO").ok().and_then(|n| n.split_once(',')?.1.parse().ok()),
             steps_run: 0,
             glides: Default::default(),
             picture: (None, 0.0),
@@ -1836,7 +1842,7 @@ impl FieldView {
         let steps = match self.turbo {
             Some(n) if !self.paused && !self.pause_menu => {
                 self.alpha = 1.0;
-                n
+                if self.turbo_until.is_some_and(|until| self.steps_run >= until) { 1 } else { n }
             }
             _ if self.to_title_menu && !self.paused && !self.pause_menu => TO_TITLE_STEPS,
             _ => steps,

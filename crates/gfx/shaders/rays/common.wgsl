@@ -215,8 +215,10 @@ fn shade(s: Spot, light: vec4<f32>, width: f32, rays: i32, turn: f32, start: f32
     for (var r = 0; r < rays; r++) {
         let m = meet_character(s.place, way_to(light.xyz, width, r, rays, turn, start), scene.more.x);
         if (m >= 0.0) {
-            // (The higher over it, the fainter.)
-            dark += 1.0 - smoothstep(0.35, 1.0, m / scene.more.x);
+            // (The higher over it, the fainter. And what a body wears right on itself, a net on a sleeve, a strap, a buckle, throws
+            // no shadow there: too fine to be anything but specks, and the occlusion has it.)
+            let worn = select(1.0, smoothstep(0.2, 0.9, m), s.character);
+            dark += (1.0 - smoothstep(0.35, 1.0, m / scene.more.x)) * worn;
         }
     }
     return dark / f32(rays) * smoothstep(0.02, 0.3, facing);

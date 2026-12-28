@@ -1782,7 +1782,7 @@ impl PostChain {
             ops.push(half((Filter::Occlude, vec![depth, t.normal], made, told)));
             ops.push(half((Filter::Soften, vec![made, t.normal], softened, Vec::new())));
             let told = aerugo_gfx::filter::told(&[[scene.near, scene.far, 0.0, 0.0]]);
-            ops.push(half((Filter::Spread, vec![softened, t.normal, depth], light, told)));
+            ops.push(half((Filter::Spread, vec![softened, t.normal, depth, t.resolved], light, told)));
             // (The game's own last step: the picture times the light.)
             self.pass(
                 vfs,

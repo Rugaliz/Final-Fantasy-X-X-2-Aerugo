@@ -58,6 +58,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var all = 0.0;
     var nearest = vec4<f32>(1.0);
     var off_by = 1.0e9;
+    // What lies beside it, on another surface.
+    var beside = vec4<f32>(0.0);
+    var others = 0.0;
     for (var k = 0; k < 9; k++) {
         let q = clamp(to / 2 + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), half - 1);
         let s = about[k];
@@ -69,6 +72,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             nearest = vec4<f32>(s.rgb, lit_of(s.a));
         }
         let w = max(1.0 - miss / (z * 0.012 + 0.08), 0.0) * exp(-dot(off, off) * 0.22);
+        if (miss > z * 0.0015 + 0.02 && who_of(s.a) > 0.5) {
+            let v = exp(-dot(off, off) * 0.22);
+            beside += vec4<f32>(s.rgb, lit_of(s.a)) * v;
+            others += v;
+        }
         sum += vec4<f32>(s.rgb, lit_of(s.a)) * w;
         all += w;
     }
@@ -87,14 +95,31 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let grain = z * 2.0 / (scene.lens.y * f32(size.y));
         let spot = spot_of(here, n, rough, grain, who > 1.5);
         let at = vec2<f32>(to);
-        let own_lit = lit_at_edge(spot, EDGE_RAYS, noise(at), noise(at.yx + vec2<f32>(31.0, 17.0)));
+        // (On a body the ways are always the same: grain is worse there than a faint step.)
+        let own_lit = lit_at_edge(spot, EDGE_RAYS, select(noise(at), 0.25, who > 1.5), select(noise(at.yx + vec2<f32>(31.0, 17.0)), 0.5, who > 1.5));
         let fade = clamp((scene.range.w - z) / max(scene.range.w - scene.range.z, 0.01), 0.0, 1.0);
         let missing = (1.0 - own_lit) * fade / max(brightness(light.rgb), 1.0);
         // (Where the edge is broad, far from the body, the smooth one is as good and has no grain.)
         let sharp = smoothstep(0.12, 0.45, most - least);
         lit = mix(lit, clamp(1.0 - missing, least, most), 0.35 + 0.5 * sharp);
     }
-    let whole = light.rgb * lit;
+    var whole = light.rgb * lit;
+    // At an outline the point's colour is of both sides, and so is its light, or the smooth edge gets steps. How much is of the
+    // other side its colour tells, between those of the points before and behind the edge.
+    if (others > 0.0) {
+        let sideways = max(abs(l), abs(r)) - 2.0 * abs(slope.x) > max(abs(u), abs(d)) - 2.0 * abs(slope.y);
+        let ends = select(vec2<f32>(u, d), vec2<f32>(l, r), sideways);
+        let jump = max(abs(ends.x), abs(ends.y)) - 2.0 * min(abs(ends.x), abs(ends.y));
+        if (jump > z * 0.0015 + 0.02) {
+            let way = select(vec2<i32>(0, 1), vec2<i32>(1, 0), sideways) * select(1, -1, abs(ends.x) > abs(ends.y));
+            let across_it = textureLoad(picture, clamp(to + way * 2, vec2<i32>(0), size - 1), 0).rgb;
+            let within = textureLoad(picture, clamp(to - way, vec2<i32>(0), size - 1), 0).rgb;
+            let apart = across_it - within;
+            let share = clamp(dot(own.rgb - within, apart) / max(dot(apart, apart), 0.002), 0.0, 1.0);
+            let other = beside / others;
+            whole = mix(whole, other.rgb * other.a, share);
+        }
+    }
     var shown = own.rgb * whole;
     if (scene.more.w > 0.5) {
         shown = whole * 0.5;
