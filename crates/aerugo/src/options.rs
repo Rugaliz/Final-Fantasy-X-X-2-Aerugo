@@ -1010,7 +1010,7 @@ mod tests {
         assert_eq!(game, launcher);
         launcher.dedup();
         assert_eq!(game.len(), launcher.len());
-        assert_eq!(launcher.len(), SwapConfirm.number() as usize + 1, "an option in no section");
+        assert_eq!(launcher.len(), Id::ButtonPictures.number() as usize + 1, "an option in no section");
     }
 
     /// Every value offered is taken and read back the same.

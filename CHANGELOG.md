@@ -9,6 +9,8 @@
 - **Saves** have a page of their own in the launcher: where, when and with whom each was made; copies, backups, and removing
   them without deleting anything.
 - **Sound:** a mix for headphones, surround for six speakers, a night mode, and no sound in the background if you like.
+- **Picture, all off by default:** a full ambient occlusion that gives faces, hair and clothes depth without darkening the painted
+  scenery (it also works without MSAA); contact shadows of the characters; and lakes and rivers that mirror what stands at them.
 - **Message text size** up to 150%, and a choice of button pictures: keyboard, Xbox or PlayStation.
 
 ## 0.2.0 (2026-12-28)

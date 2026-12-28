@@ -14,7 +14,8 @@ from your own copy of the Steam release and plays it with a new Vulkan renderer,
 - **Your saves:** Aerugo uses the original game's save folder, so you can go on from your saves, and back again in the
   original.
 - **A smoother, sharper picture:** motion at your display's rate (also with FreeSync and G-Sync), any resolution and
-  wide screens, sharper textures, anti-aliasing, and a 3D resolution that follows what your graphics card can do.
+  wide screens, sharper textures, anti-aliasing, and a 3D resolution that follows what your graphics card can do. Optional:
+  fuller ambient occlusion, contact shadows and water reflections.
 - **English or Japanese voices,** the arranged or the original music, texts in English, French, German, Italian and Spanish.
 - **Keyboard and gamepads,** with their own button pictures.
 - **Comfort:** cutscenes that can be skipped, larger message text, a photo mode, a page for your saves, a night mode and a mix for
