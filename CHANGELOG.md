@@ -6,6 +6,8 @@
   lines where two pieces of the scenery meet.
 - Weapons held in scenes move as in battle: the Brotherhood's tassels hang instead of standing out stiffly.
 - Lulu puts her doll away after the fight on the Al Bhed's ship.
+- The line about holding cancel to skip a scene stays away until cancel is pressed. Cancel held from before the scene does not
+  count.
 
 ## 0.2.0 (2026-12-28)
 

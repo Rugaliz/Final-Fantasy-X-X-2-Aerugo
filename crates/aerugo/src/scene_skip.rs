@@ -44,8 +44,9 @@ impl SceneSkip {
         (self.free, self.skipped) = (0, 0);
     }
 
-    /// A frame of `dt` seconds in which a scene is watched: whether cancel is `held`, or any button was `pressed`.
-    pub fn watch(&mut self, flow: Flow, held: bool, pressed: bool, dt: f32) {
+    /// A frame of `dt` seconds in which a scene is watched, with cancel `held` or not. The line about holding it stays away
+    /// until cancel is pressed: who only talks and reads never sees it.
+    pub fn watch(&mut self, flow: Flow, held: bool, dt: f32) {
         let again = held && !self.used;
         self.used &= held;
         if self.running && again {
@@ -56,9 +57,11 @@ impl SceneSkip {
         }
         if flow != Flow::Scene || self.running {
             (self.held, self.hint) = (0.0, 0.0);
+            // (Held from before the scene, to walk slowly: it does not count in it.)
+            self.used = held;
             return;
         }
-        self.hint = if pressed || held { HINT } else { (self.hint - dt).max(0.0) };
+        self.hint = if held && !self.used { HINT } else { (self.hint - dt).max(0.0) };
         self.held = if held && !self.used { self.held + dt } else { 0.0 };
         if self.held >= HOLD {
             self.used = true;
@@ -137,33 +140,42 @@ mod tests {
     #[test]
     fn cancel_is_held_once_for_one_scene() {
         let mut s = SceneSkip::default();
-        s.watch(Flow::Free, true, true, 5.0);
+        // Held while walking and into the scene: that is no wish to skip it, and nothing is said.
+        s.watch(Flow::Free, true, 5.0);
+        s.watch(Flow::Scene, true, 5.0);
         assert!(!s.running() && s.hint().is_none());
-        s.watch(Flow::Scene, false, true, 0.1);
+        // Nor is anything said until cancel is pressed; then for a while.
+        s.watch(Flow::Scene, false, 0.1);
+        assert!(s.hint().is_none());
+        s.watch(Flow::Scene, true, HOLD * 0.1);
+        assert!(s.hint().is_some_and(|far| far > 0.0));
+        s.watch(Flow::Scene, false, 0.1);
         assert_eq!(s.hint(), Some(0.0));
-        s.watch(Flow::Scene, true, true, HOLD * 0.6);
+        s.watch(Flow::Scene, false, HINT);
+        assert!(s.hint().is_none());
+        s.watch(Flow::Scene, true, HOLD * 0.6);
         assert!(!s.running());
-        s.watch(Flow::Scene, true, false, HOLD * 0.6);
+        s.watch(Flow::Scene, true, HOLD * 0.6);
         assert!(s.running());
         // Still held at the next scene: not that one too.
         s.observe(Flow::Asks, 1, false, false);
-        s.watch(Flow::Scene, true, false, 5.0);
+        s.watch(Flow::Scene, true, 5.0);
         assert!(!s.running());
-        s.watch(Flow::Scene, false, false, 0.1);
-        s.watch(Flow::Scene, true, true, HOLD);
+        s.watch(Flow::Scene, false, 0.1);
+        s.watch(Flow::Scene, true, HOLD);
         assert!(s.running());
     }
 
     #[test]
     fn cancel_ends_a_skip() {
         let mut s = SceneSkip::default();
-        s.watch(Flow::Scene, true, true, HOLD);
-        s.watch(Flow::Scene, true, false, 0.1);
+        s.watch(Flow::Scene, true, HOLD);
+        s.watch(Flow::Scene, true, 0.1);
         assert!(s.running());
-        s.watch(Flow::Scene, false, false, 0.1);
-        s.watch(Flow::Scene, true, true, 0.1);
+        s.watch(Flow::Scene, false, 0.1);
+        s.watch(Flow::Scene, true, 0.1);
         assert!(!s.running());
-        s.watch(Flow::Scene, true, false, 5.0);
+        s.watch(Flow::Scene, true, 5.0);
         assert!(!s.running());
     }
 

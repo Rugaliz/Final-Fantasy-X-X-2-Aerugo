@@ -752,21 +752,13 @@ impl FieldView {
     }
 
     /// The frame's watch over the scene: whether it is skipped from here, or up to here.
-    fn watch_scene(
-        &mut self,
-        audio: Option<&AudioOutput>,
-        ran: u32,
-        held: bool,
-        pressed: (bool, bool),
-        dt: f32,
-    ) {
+    fn watch_scene(&mut self, audio: Option<&AudioOutput>, ran: u32, held: bool, talks: bool, dt: f32) {
         use crate::settings::SkipScenes;
         let before = self.skip.running();
         if let Some(s) = self.session.as_ref().filter(|_| self.game && self.opening.is_none()) {
             let flow = s.event().flow();
-            let (any, talks) = pressed;
             if self.skip_scenes != SkipScenes::Never {
-                self.skip.watch(flow, held, any, dt);
+                self.skip.watch(flow, held, dt);
             }
             self.free_save(flow);
             if !before {
@@ -1784,7 +1776,7 @@ impl FieldView {
         } else {
             (stick, confirm_now, alt_now, cancel_now)
         };
-        let (any_button, talks) = (now != 0, confirm_now || alt_now);
+        let talks = confirm_now || alt_now;
         self.confirm |= confirm_now;
         self.alt |= alt_now;
         self.cancel |= cancel_now;
@@ -2133,7 +2125,7 @@ impl FieldView {
         }
         let ran = (self.steps_run - steps_before) as u32;
         let cancel_held = (pad_held | keys_word) & bit::CANCEL != 0;
-        self.watch_scene(audio, ran, cancel_held, (any_button, talks), elapsed.as_secs_f32().min(0.1));
+        self.watch_scene(audio, ran, cancel_held, talks, elapsed.as_secs_f32().min(0.1));
         self.sync_movie(vfs, renderer, audio);
         // The pause screen: what the game's pause told it, then its frames (one a clock tick, shown or not).
         if let (Some(view), Some(s)) = (&mut self.pause_screen, &self.session) {
