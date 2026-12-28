@@ -446,6 +446,30 @@ pub struct TargetDesc {
     pub samples: u32,
 }
 
+/// What uses a picture while it is in a layout: the stages, how they read it, how they write it.
+fn use_of(layout: vk::ImageLayout) -> (vk::PipelineStageFlags2, vk::AccessFlags2, vk::AccessFlags2) {
+    use vk::{AccessFlags2 as A, ImageLayout as L, PipelineStageFlags2 as S};
+    match layout {
+        L::COLOR_ATTACHMENT_OPTIMAL => {
+            (S::COLOR_ATTACHMENT_OUTPUT, A::COLOR_ATTACHMENT_READ, A::COLOR_ATTACHMENT_WRITE)
+        }
+        L::DEPTH_STENCIL_ATTACHMENT_OPTIMAL => (
+            S::EARLY_FRAGMENT_TESTS | S::LATE_FRAGMENT_TESTS,
+            A::DEPTH_STENCIL_ATTACHMENT_READ,
+            A::DEPTH_STENCIL_ATTACHMENT_WRITE,
+        ),
+        L::SHADER_READ_ONLY_OPTIMAL => {
+            (S::VERTEX_SHADER | S::FRAGMENT_SHADER | S::COMPUTE_SHADER, A::SHADER_SAMPLED_READ, A::empty())
+        }
+        L::TRANSFER_SRC_OPTIMAL => (S::ALL_TRANSFER, A::TRANSFER_READ, A::empty()),
+        L::TRANSFER_DST_OPTIMAL => (S::ALL_TRANSFER, A::empty(), A::TRANSFER_WRITE),
+        L::GENERAL => {
+            (S::COMPUTE_SHADER, A::SHADER_STORAGE_READ | A::SHADER_SAMPLED_READ, A::SHADER_STORAGE_WRITE)
+        }
+        _ => (S::ALL_COMMANDS, A::MEMORY_READ, A::MEMORY_WRITE),
+    }
+}
+
 /// Vulkan format of a DXGI format (render targets, vertex inputs and views).
 pub fn vk_format(dxgi: u32, depth_fallback: bool) -> Option<vk::Format> {
     use vk::Format as F;
@@ -1249,11 +1273,13 @@ impl GameState {
         } else {
             vk::ImageAspectFlags::COLOR
         };
+        // (Only what used it before is waited for, and only what uses it next waits: everything else goes on.)
+        let (before, after) = (use_of(old), use_of(layout));
         let barrier = [vk::ImageMemoryBarrier2::default()
-            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
-            .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)
+            .src_stage_mask(before.0)
+            .src_access_mask(before.2)
+            .dst_stage_mask(after.0)
+            .dst_access_mask(after.1 | after.2)
             .old_layout(old)
             .new_layout(layout)
             .image(image)

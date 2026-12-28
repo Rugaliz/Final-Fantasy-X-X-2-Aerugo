@@ -101,28 +101,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let start = noise(at.yx + vec2<f32>(31.0, 17.0));
 
     // The light's way.
-    var light = select(scene.on_scenery, scene.on_characters, character);
-    // Where the scenery itself is in the light's way the shade is painted already (or there is a roof): there only what stands
-    // right over the ground darkens it, as in the game.
-    if (!character && light.w > 0.0 && blocked(from_here + flat_faced * 0.3, light.xyz, 400.0, SCENERY)) {
-        light = scene.up;
-    }
     var lit = 1.0;
-    let facing = dot(faced, light.xyz);
-    if (light.w > 0.0 && facing > 0.02 && dot(flat_faced, light.xyz) > 0.0) {
-        let sides = across(light.xyz);
-        var shade = 0.0;
-        for (var r = 0; r < SHADOWS; r++) {
-            let phi = (f32(r) + turn) * 2.0 * PI / f32(SHADOWS);
-            let wide = select(WIDE_ON_GROUND, WIDE, character) * sqrt((f32(r) + start) / f32(SHADOWS));
-            let way = normalize(light.xyz + sides * vec2<f32>(cos(phi), sin(phi)) * wide);
-            let m = meet_character(from_here, way, scene.more.x);
-            if (m >= 0.0) {
-                // (The higher over it, the fainter.)
-                shade += 1.0 - smoothstep(0.35, 1.0, m / scene.more.x);
+    if (character) {
+        lit = 1.0 - shade(from_here, faced, flat_faced, scene.on_characters, WIDE, turn, start) * scene.on_characters.w;
+    } else if (scene.on_scenery.w > 0.0) {
+        // Where the scenery itself is in the light's way the shade is painted already (or there is a roof): there only what stands
+        // right over the ground darkens it, as in the game. (Most ground has no character in its light at all: so that is asked
+        // first, the far longer way through the scenery only where it matters.)
+        let thrown = shade(from_here, faced, flat_faced, scene.on_scenery, WIDE_ON_GROUND, turn, start);
+        let over = shade(from_here, faced, flat_faced, scene.up, WIDE_ON_GROUND, turn, start);
+        if (thrown > 0.0 || over > 0.0) {
+            if (blocked(from_here + flat_faced * 0.3, scene.on_scenery.xyz, 400.0, SCENERY)) {
+                lit = 1.0 - over * scene.up.w;
+            } else {
+                lit = 1.0 - thrown * scene.on_scenery.w;
             }
         }
-        lit = 1.0 - shade / f32(SHADOWS) * light.w * smoothstep(0.02, 0.3, facing);
     }
 
     // About it: how near things are, and what colour the painted ones have.
@@ -221,7 +215,7 @@ fn given(g: i32, here: vec3<f32>, faced: vec3<f32>) -> f32 {
 // How far off a character is in the way (less than 0: none).
 fn meet_character(origin: vec3<f32>, way: vec3<f32>, far: f32) -> f32 {
     var q: ray_query;
-    rayQueryInitialize(&q, things, RayDesc(RAY_FLAG_NONE, CHARACTER, 0.0, far, origin, way));
+    rayQueryInitialize(&q, bodies, RayDesc(RAY_FLAG_NONE, CHARACTER, 0.0, far, origin, way));
     while (rayQueryProceed(&q)) {
         if (is_there(rayQueryGetCandidateIntersection(&q))) {
             rayQueryConfirmIntersection(&q);
@@ -229,4 +223,33 @@ fn meet_character(origin: vec3<f32>, way: vec3<f32>, far: f32) -> f32 {
     }
     let c = rayQueryGetCommittedIntersection(&q);
     return select(c.t, -1.0, c.kind == RAY_QUERY_INTERSECTION_NONE);
+}
+
+// How much characters keep of a light that shines from `light`, 0 to 1.
+fn shade(
+    here: vec3<f32>,
+    faced: vec3<f32>,
+    flat_faced: vec3<f32>,
+    light: vec4<f32>,
+    width: f32,
+    turn: f32,
+    start: f32,
+) -> f32 {
+    let facing = dot(faced, light.xyz);
+    if (light.w <= 0.0 || facing <= 0.02 || dot(flat_faced, light.xyz) <= 0.0) {
+        return 0.0;
+    }
+    let sides = across(light.xyz);
+    var dark = 0.0;
+    for (var r = 0; r < SHADOWS; r++) {
+        let phi = (f32(r) + turn) * 2.0 * PI / f32(SHADOWS);
+        let wide = width * sqrt((f32(r) + start) / f32(SHADOWS));
+        let way = normalize(light.xyz + sides * vec2<f32>(cos(phi), sin(phi)) * wide);
+        let m = meet_character(here, way, scene.more.x);
+        if (m >= 0.0) {
+            // (The higher over it, the fainter.)
+            dark += 1.0 - smoothstep(0.35, 1.0, m / scene.more.x);
+        }
+    }
+    return dark / f32(SHADOWS) * smoothstep(0.02, 0.3, facing);
 }

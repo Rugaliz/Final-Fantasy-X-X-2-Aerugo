@@ -25,6 +25,16 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let who = select(0.5, 1.0, mark < 0.55);
     let half = vec2<i32>(textureDimensions(light_in));
+    var about: array<vec4<f32>, 9>;
+    var plain = scene.more.w <= 0.5;
+    for (var k = 0; k < 9; k++) {
+        about[k] = textureLoad(light_in, clamp(to / 2 + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), half - 1), 0);
+        plain = plain && all(abs(about[k].rgb - 1.0) < vec3<f32>(0.002));
+    }
+    if (plain) {
+        textureStore(picture_out, to, own);
+        return;
+    }
     let z = away_at(to, size);
     let l = away_at(to - vec2<i32>(1, 0), size) - z;
     let r = away_at(to + vec2<i32>(1, 0), size) - z;
@@ -37,7 +47,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var off_by = 1.0e9;
     for (var k = 0; k < 9; k++) {
         let q = clamp(to / 2 + vec2<i32>(k % 3 - 1, k / 3 - 1), vec2<i32>(0), half - 1);
-        let s = textureLoad(light_in, q, 0);
+        let s = about[k];
         let p = textureLoad(place_in, q, 0);
         let off = vec2<f32>(q * 2 - to) + 0.5;
         let miss = abs(p.w - (z + dot(slope, off))) + select(1.0e6, 0.0, abs(s.a - who) < 0.25);

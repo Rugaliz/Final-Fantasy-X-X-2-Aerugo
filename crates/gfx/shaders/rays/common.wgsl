@@ -43,6 +43,8 @@ const NO_TEXTURE: u32 = 0xffffffffu;
 const PI: f32 = 3.14159265;
 
 @group(0) @binding(0) var things: acceleration_structure;
+// The characters alone.
+@group(0) @binding(6) var bodies: acceleration_structure;
 @group(0) @binding(1) var<storage, read> scene: Scene;
 @group(0) @binding(2) var<storage, read> parts: array<Part>;
 @group(0) @binding(3) var<storage, read> room: array<u32>;
@@ -84,7 +86,11 @@ fn is_there(c: RayIntersection) -> bool {
 // Whether one of `who` is in the way.
 fn blocked(origin: vec3<f32>, way: vec3<f32>, far: f32, who: u32) -> bool {
     var q: ray_query;
-    rayQueryInitialize(&q, things, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, who, 0.0, far, origin, way));
+    if (who == CHARACTER) {
+        rayQueryInitialize(&q, bodies, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, who, 0.0, far, origin, way));
+    } else {
+        rayQueryInitialize(&q, things, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, who, 0.0, far, origin, way));
+    }
     while (rayQueryProceed(&q)) {
         if (is_there(rayQueryGetCandidateIntersection(&q))) {
             rayQueryConfirmIntersection(&q);
@@ -96,7 +102,11 @@ fn blocked(origin: vec3<f32>, way: vec3<f32>, far: f32, who: u32) -> bool {
 // What is met first.
 fn meet(origin: vec3<f32>, way: vec3<f32>, far: f32, who: u32, blur: f32) -> Met {
     var q: ray_query;
-    rayQueryInitialize(&q, things, RayDesc(RAY_FLAG_NONE, who, 0.0, far, origin, way));
+    if (who == CHARACTER) {
+        rayQueryInitialize(&q, bodies, RayDesc(RAY_FLAG_NONE, who, 0.0, far, origin, way));
+    } else {
+        rayQueryInitialize(&q, things, RayDesc(RAY_FLAG_NONE, who, 0.0, far, origin, way));
+    }
     while (rayQueryProceed(&q)) {
         if (is_there(rayQueryGetCandidateIntersection(&q))) {
             rayQueryConfirmIntersection(&q);

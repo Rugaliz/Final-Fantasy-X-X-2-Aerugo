@@ -8,6 +8,10 @@ var<immediate> round_of: vec4<f32>;
 // How far light is spread, in the world's measure (a shoe is about 3 long).
 const WIDEST: f32 = 0.25;
 
+fn is_plain(light: vec4<f32>) -> bool {
+    return all(abs(light.rgb - 1.0) < vec3<f32>(0.003));
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<i32>(textureDimensions(light_in));
@@ -16,11 +20,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let own = textureLoad(light_in, to, 0);
-    if (own.a <= 0.0) {
+    let last = size - 1;
+    let apart = i32(round_of.x);
+    // (Nothing here nor about it: nothing to do.)
+    var plain = own.a <= 0.0 || is_plain(own);
+    for (var k = 0; k < 8 && plain && own.a > 0.0; k++) {
+        let way = vec2<i32>(select(-1, 1, (k & 1) == 1), select(-1, 1, (k & 2) == 2)) * select(1, 2, k > 3) * apart;
+        plain = is_plain(textureLoad(light_in, clamp(to + way, vec2<i32>(0), last), 0));
+    }
+    if (plain) {
         textureStore(light_out, to, own);
         return;
     }
-    let last = size - 1;
     let here = textureLoad(place_in, to, 0);
     // (How the distance changes across the surface itself: a floor seen flat is no edge.)
     let l = textureLoad(place_in, max(to - vec2<i32>(1, 0), vec2<i32>(0)), 0).w - here.w;
@@ -28,7 +39,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let u = textureLoad(place_in, max(to - vec2<i32>(0, 1), vec2<i32>(0)), 0).w - here.w;
     let d = textureLoad(place_in, min(to + vec2<i32>(0, 1), last), 0).w - here.w;
     let slope = vec2<f32>(select(r, -l, abs(l) < abs(r)), select(d, -u, abs(u) < abs(d)));
-    let apart = i32(round_of.x);
     // How much of the place a step covers: a small figure's shadow is not to be spread thin.
     let step = here.w * 2.0 / (scene.lens.y * f32(size.y)) * round_of.x / WIDEST;
     let spread = max(0.18, select(step * step, 0.0, apart == 1));

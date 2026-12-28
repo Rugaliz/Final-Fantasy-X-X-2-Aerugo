@@ -189,9 +189,9 @@ float lit(vec2 at, vec3 p, vec3 n, float z, bool character) {
             if (t.x < 0 || t.y < 0 || t.x >= size.x || t.y >= size.y) {
                 break;
             }
-            float behind = -q.z - distance_at(t);
             float who = texelFetch(sampler2D(normal_texture, any_sampler), t, 0).a;
             if (who > 0.25 && who < 0.55) {
+                float behind = -q.z - distance_at(t);
                 // (What is near throws the darker shadow, and one that is deep behind an edge a lighter one.)
                 float hit = smoothstep(grain, grain * 3.0, behind) * (1.0 - smoothstep(0.2, 0.45, behind / reach));
                 shade = max(shade, hit * (1.0 - share * share));
@@ -246,9 +246,13 @@ void main() {
         n = normalize(n + v * max(0.02 - dot(n, v), 0.0));
         // (What is seen through a crack of a point or two between two pieces of the scenery takes no shade: it would be a
         // dotted line.)
-        if (scene.reach.y > 0.0 && !(mark.a >= 0.55 && in_a_crack(to, z))) {
+        // (Asked only where there is shade to take away: it is a long question.)
+        if (scene.reach.y > 0.0) {
             // (Less on the scenery: its shade is painted already.)
             open = mix(1.0, open_light(at, p, n, z), scene.reach.y * (mark.a < 0.55 ? 1.0 : 0.45));
+            if (open < 1.0 && mark.a >= 0.55 && in_a_crack(to, z)) {
+                open = 1.0;
+            }
         }
         open = mix(1.0, open, fade);
         way = mix(1.0, lit(at, p, n, z, mark.a < 0.55), fade);

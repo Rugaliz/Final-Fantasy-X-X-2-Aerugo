@@ -171,8 +171,9 @@ pub(crate) struct Rays {
     textures: Vec<Option<TextureHandle>>,
     bent: Option<Buffer>,
     scratch: Option<Buffer>,
-    all: Option<Tree>,
-    all_room: u32,
+    /// The trees over all: everything, and the characters alone (a ray that asks only for them passes nothing else by).
+    all: [Option<Tree>; 2],
+    all_room: [u32; 2],
     frames: Vec<Slot>,
     picture: u64,
     trash: Vec<(u64, Gone)>,
@@ -258,8 +259,8 @@ impl Rays {
             textures: Vec::new(),
             bent: None,
             scratch: None,
-            all: None,
-            all_room: 0,
+            all: [None, None],
+            all_room: [0; 2],
             frames: (0..frames).map(|_| Slot::default()).collect(),
             picture: 0,
             trash: Vec::new(),
@@ -298,17 +299,18 @@ impl Rays {
             one(3, T::STORAGE_BUFFER, 1),
             one(4, T::SAMPLER, 1),
             one(5, T::SAMPLED_IMAGE, TEXTURES),
+            one(6, T::ACCELERATION_STRUCTURE_KHR, 1),
         ];
         let partly = vk::DescriptorBindingFlags::PARTIALLY_BOUND;
         let none = vk::DescriptorBindingFlags::empty();
-        let flags = [none, none, none, none, none, partly];
+        let flags = [none, none, none, none, none, partly, none];
         let mut flags = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
         let mut pictures: Vec<_> = (0..READS).map(|i| one(i as u32, T::SAMPLED_IMAGE, 1)).collect();
         pictures.extend((0..WRITES).map(|i| one((READS + i) as u32, T::STORAGE_IMAGE, 1)));
         let bend: Vec<_> = (0..3).map(|i| one(i, T::STORAGE_BUFFER, 1)).collect();
         let n = self.frames.len() as u32;
         let sizes = [
-            (T::ACCELERATION_STRUCTURE_KHR, n),
+            (T::ACCELERATION_STRUCTURE_KHR, n * 2),
             (T::STORAGE_BUFFER, n * 6),
             (T::SAMPLER, n),
             (T::SAMPLED_IMAGE, n * TEXTURES as u32),
@@ -660,6 +662,9 @@ impl Rays {
             }
             things.push((i.mesh.0, first, places, k));
         }
+        // (The characters first: their own tree is over the first ones.)
+        things.sort_by_key(|t| scene.instances[t.3].who != CHARACTER);
+        let bodies = things.iter().filter(|t| scene.instances[t.3].who == CHARACTER).count() as u32;
         cloths.resize(cloths.len().max(4), 0.0);
         geometries.resize(geometries.len().max(8), 0);
         let numbers = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
@@ -771,26 +776,31 @@ impl Rays {
             .geometry(vk::AccelerationStructureGeometryDataKHR { instances });
         let over = vk::AccelerationStructureTypeKHR::TOP_LEVEL;
         let range = vk::AccelerationStructureBuildRangeInfoKHR::default();
-        let mut one = Making {
-            geometries: vec![geometry],
-            ranges: vec![range.primitive_count(count.max(self.all_room).max(256))],
-            ty: over,
-            flags: fast,
-            into: Default::default(),
-            scratch: 0,
-        };
-        let sizes = self.sizes_of(&one);
-        if self.all.is_none() || self.all_room < count {
-            self.all_room = one.ranges[0].primitive_count;
-            let new = self.tree(ctx, over, sizes.0)?;
-            if let Some(old) = self.all.replace(new) {
-                self.trash.push((self.picture, Gone::Tree(old)));
+        let mut making = Vec::new();
+        let mut all = [vk::AccelerationStructureKHR::null(); 2];
+        for (k, count) in [count, bodies].into_iter().enumerate() {
+            let mut one = Making {
+                geometries: vec![geometry],
+                ranges: vec![range.primitive_count(count.max(self.all_room[k]).max(64))],
+                ty: over,
+                flags: fast,
+                into: Default::default(),
+                scratch: 0,
+            };
+            let sizes = self.sizes_of(&one);
+            if self.all[k].is_none() || self.all_room[k] < count {
+                self.all_room[k] = one.ranges[0].primitive_count;
+                let new = self.tree(ctx, over, sizes.0)?;
+                if let Some(old) = self.all[k].replace(new) {
+                    self.trash.push((self.picture, Gone::Tree(old)));
+                }
             }
+            one.ranges = vec![range.primitive_count(count)];
+            all[k] = self.all[k].as_ref().context("no tree")?.handle;
+            (one.into, one.scratch) = (all[k], sizes.1);
+            making.push(one);
         }
-        one.ranges = vec![range.primitive_count(count)];
-        let all = self.all.as_ref().context("no tree")?.handle;
-        (one.into, one.scratch) = (all, sizes.1);
-        self.build(ctx, cmd, &[one])?;
+        self.build(ctx, cmd, &making)?;
 
         self.write_set(ctx, frame, own, all, (geometries_at, geometries.len() as u64 * 4), textures);
         self.ready = true;
@@ -803,7 +813,7 @@ impl Rays {
         ctx: &Context,
         frame: usize,
         own: vk::Buffer,
-        all: vk::AccelerationStructureKHR,
+        all: [vk::AccelerationStructureKHR; 2],
         geometries: (u64, u64),
         textures: &dyn Fn(TextureHandle) -> Option<(vk::Image, vk::ImageView)>,
     ) {
@@ -815,9 +825,11 @@ impl Rays {
         let geometries = part(own, geometries.0, geometries.1);
         let room = part(self.room.buffer, 0, vk::WHOLE_SIZE);
         let sampler = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
-        let trees = [all];
-        let mut tree =
-            vk::WriteDescriptorSetAccelerationStructureKHR::default().acceleration_structures(&trees);
+        let trees = |k: usize| {
+            vk::WriteDescriptorSetAccelerationStructureKHR::default()
+                .acceleration_structures(std::slice::from_ref(&all[k]))
+        };
+        let (mut tree, mut characters) = (trees(0), trees(1));
         let slot = &mut self.frames[frame];
         let set = slot.set;
         let write = |binding, ty| {
@@ -839,6 +851,7 @@ impl Rays {
         }
         let mut writes = vec![
             write(0, T::ACCELERATION_STRUCTURE_KHR).descriptor_count(1).push_next(&mut tree),
+            write(6, T::ACCELERATION_STRUCTURE_KHR).descriptor_count(1).push_next(&mut characters),
             write(1, T::STORAGE_BUFFER).buffer_info(&told),
             write(2, T::STORAGE_BUFFER).buffer_info(&geometries),
             write(3, T::STORAGE_BUFFER).buffer_info(&room),
@@ -997,7 +1010,7 @@ impl Rays {
     pub unsafe fn destroy(&mut self, ctx: &Context) {
         let mut gone: Vec<Gone> = std::mem::take(&mut self.trash).into_iter().map(|t| t.1).collect();
         gone.extend(self.models.drain().flat_map(|(_, m)| m.trees).map(Gone::Tree));
-        gone.extend(self.all.take().map(Gone::Tree));
+        gone.extend(self.all.iter_mut().filter_map(Option::take).map(Gone::Tree));
         gone.extend([self.bent.take(), self.scratch.take()].into_iter().flatten().map(Gone::Buffer));
         gone.extend(self.frames.iter_mut().filter_map(|f| f.host.take()).map(Gone::Buffer));
         let device = &ctx.device;
