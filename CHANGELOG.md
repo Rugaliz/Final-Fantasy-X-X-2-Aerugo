@@ -11,7 +11,7 @@
   - *Reflections:* water also mirrors what is off the screen, and shiny metal shows the room it is in.
 - **Foreign pictures now and then,** most of all in Blitzball, are gone: with smooth motion the haze before the camera stood still for
   a moment every two seconds and swept through the picture, and a camera swinging close round a player jerked.
-- **Full ambient occlusion and contact shadows** cost about a quarter of what they did, and every picture a little less.
+- **Full ambient occlusion and contact shadows** cost about a third of what they did, and every picture a little less.
 - **FreeSync / G-Sync** comes on where it did not: the full-screen window could be left a little shorter than the display. With it the
   game no longer waits for the display while the display waits for the game, which made pictures late, the more so the busier the
   card was.
