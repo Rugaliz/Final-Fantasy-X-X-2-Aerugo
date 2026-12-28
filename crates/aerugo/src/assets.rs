@@ -156,6 +156,11 @@ pub fn game_of_path(path: &str) -> Game {
     if path.to_ascii_lowercase().starts_with("ffx-2_data") { Game::Ffx2 } else { Game::Ffx }
 }
 
+/// The game one of the PS2 data's paths belongs to.
+pub fn game_of_tables(path: &str) -> Game {
+    if path.starts_with("ffx_ps2/ffx2/") { Game::Ffx2 } else { Game::Ffx }
+}
+
 /// An effect cluster by its asset id.
 pub fn load_effect(vfs: &Vfs, game: Game, id: &str) -> Option<Arc<Effect>> {
     effect_at(vfs, &effect::effect_cluster_path(game, id)?)

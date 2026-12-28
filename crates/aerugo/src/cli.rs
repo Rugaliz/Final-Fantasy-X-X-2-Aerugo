@@ -27,6 +27,15 @@ pub struct Cli {
     #[arg(long)]
     pub list_games: bool,
 
+    /// Write the game's files whose paths hold all of these words in formats other programs open (PNG, glTF, WAV, CSV), named
+    /// and placed as a mod needs them (see docs/MODDING.md), then exit.
+    #[arg(long, value_name = "WORDS")]
+    pub export: Option<String>,
+
+    /// The folder `--export` writes into.
+    #[arg(long, value_name = "DIR", default_value = "exported")]
+    pub to: PathBuf,
+
     /// Open the asset viewer.
     #[arg(long)]
     pub viewer: bool,

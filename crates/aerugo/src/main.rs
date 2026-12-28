@@ -5,6 +5,7 @@ mod assets;
 mod auto_scale;
 mod blend;
 mod cli;
+mod export;
 #[cfg(test)]
 mod gameshot;
 mod glide;
@@ -73,6 +74,18 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     if cli.list_games {
         list_games(install.as_ref().map(|(i, _)| i));
         return Ok(ExitCode::SUCCESS);
+    }
+
+    if let Some(words) = &cli.export {
+        let Some((install, _)) = &install else {
+            anyhow::bail!("no game folder found: name it with --game-dir")
+        };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(install)?;
+        let language = aerugo_vfs::Language::from_code(&settings.game.text_language)
+            .unwrap_or(aerugo_vfs::Language::English);
+        let done = export::run(&vfs, language, words, &cli.to);
+        return Ok(if done { ExitCode::SUCCESS } else { ExitCode::FAILURE });
     }
 
     let mut notice = None;

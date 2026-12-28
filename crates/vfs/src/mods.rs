@@ -7,7 +7,8 @@
 //!
 //! A file in a common format stands for the game's of the same name with its own ending: `x.png` for `x.dds.phyre`, `x.glb`
 //! for `x.dae.phyre`, `x.csv` for the table `x.bin`; `<bank>.fsb/<sample>.wav` for one sample of a sound bank. What those are
-//! made into is not this crate's matter (see [`Convert`]).
+//! made into is not this crate's matter (see [`Convert`]). A table changes in every language the game has it in, unless the
+//! language's folder stands before it; `monsters.csv` changes the files of all the monsters.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -20,16 +21,13 @@ use crate::vbf::{normalize_path, read_exact_at};
 /// The folders all of the game's paths start with: below one of them a file may be new.
 const ROOTS: [&str; 5] = ["ffx_data", "ffx-2_data", "ffx_ps2", "ffx-2_ps2", "metamenu"];
 /// The endings of common formats and those of the game's files they stand for.
-const STANDS_FOR: [(&str, &str); 6] = [
-    ("png", ".dds.phyre"),
-    ("dds", ".dds.phyre"),
-    ("glb", ".dae.phyre"),
-    ("glb", ".mgrp"),
-    ("csv", ".bin"),
-    ("toml", ".bin"),
-];
+const STANDS_FOR: [(&str, &str); 5] =
+    [("png", ".dds.phyre"), ("dds", ".dds.phyre"), ("glb", ".dae.phyre"), ("glb", ".mgrp"), ("csv", ".bin")];
 const SOUNDS: [&str; 2] = ["wav", "ogg"];
 const BANK: &str = ".fsb";
+/// The table that stands for every monster's file, and what those have in their paths.
+const MONSTERS: &str = "monsters.csv";
+const MONSTER_FILES: &str = "/battle/mon/";
 
 /// A file of a mod: on the disk or in a zip.
 #[derive(Debug, Clone)]
@@ -183,17 +181,41 @@ impl<'a> Names<'a> {
         out
     }
 
-    /// The one path that ends as `parts` do, as many of them as any does (none: no file of the name; else how many fit).
+    /// The one path that ends as `parts` do, as many of them as any does (none: no file of the name; else how many fit). Of
+    /// one in each of the two games, FFX's.
     fn ending(&self, parts: &[&str]) -> Option<Result<&'a str, usize>> {
         let all = self.by_name.get(parts.last()?)?;
         let fits = |p: &str| parts.iter().rev().zip(p.rsplit('/')).take_while(|(a, b)| *a == b).count();
         let best = all.iter().map(|p| fits(p)).max()?;
-        let mut of = all.iter().filter(|p| fits(p) == best);
-        let first = of.next()?;
-        Some(match of.count() {
-            0 => Ok(first),
-            more => Err(more + 1),
-        })
+        let of: Vec<&str> = all.iter().copied().filter(|p| fits(p) == best).collect();
+        let ffx: Vec<&str> = of
+            .iter()
+            .copied()
+            .filter(|p| !p.starts_with("ffx-2_") && !p.starts_with("ffx_ps2/ffx2/"))
+            .collect();
+        match (&of[..], &ffx[..]) {
+            ([one], _) | (_, [one]) => Some(Ok(one)),
+            _ => Some(Err(of.len())),
+        }
+    }
+}
+
+impl Names<'_> {
+    /// The paths that end as `parts` do and differ only in their language's folder.
+    fn in_every_language(&self, parts: &[&str]) -> Option<Vec<String>> {
+        let all = self.by_name.get(parts.last()?)?;
+        let fits = |p: &str| parts.iter().rev().zip(p.rsplit('/')).take_while(|(a, b)| *a == b).count();
+        let best = all.iter().map(|p| fits(p)).max()?;
+        let is_language = |f: &str| f.trim_start_matches("new_").len() == 4 && f.ends_with("pc");
+        let without = |p: &str| p.split('/').filter(|f| !is_language(f)).collect::<Vec<_>>().join("/");
+        let mut of: Vec<&str> = all.iter().copied().filter(|p| fits(p) == best).collect();
+        of.sort_unstable();
+        // (The two games have tables of the same names: a name alone means FFX's.)
+        if best == 1 {
+            of.retain(|p| p.starts_with("ffx_ps2/ffx/"));
+        }
+        let first = without(of.first()?);
+        of.iter().all(|p| without(p) == first).then(|| of.into_iter().map(str::to_owned).collect())
     }
 }
 
@@ -202,8 +224,8 @@ impl<'a> Names<'a> {
 enum Place {
     /// It is this file of the game.
     File(String),
-    /// It changes this file of the game.
-    Change(String),
+    /// It changes these files of the game.
+    Change(Vec<String>),
     /// So many files of the game have the name.
     Unclear(usize),
     Nowhere,
@@ -239,8 +261,23 @@ fn place(rel: &str, game: &Names<'_>) -> Place {
             path.pop();
             path.push(&bank);
             if let Some(p) = try_name(&path) {
-                return Place::Change(p);
+                return Place::Change(vec![p]);
             }
+        }
+    }
+    if name == MONSTERS {
+        let own =
+            |p: &&&str| p.contains(MONSTER_FILES) && p.ends_with(".bin") && p.starts_with("ffx_ps2/ffx/");
+        let mut all: Vec<String> = game.paths.iter().filter(own).map(|p| (*p).to_owned()).collect();
+        all.sort();
+        return if all.is_empty() { Place::Nowhere } else { Place::Change(all) };
+    }
+    if ending == "csv" {
+        let mut path = folders.to_vec();
+        let named = format!("{stem}.bin");
+        path.push(&named);
+        if let Some(all) = whole(&path).map(|p| vec![p]).or_else(|| game.in_every_language(&path)) {
+            return Place::Change(all);
         }
     }
     // A common format for the game's own.
@@ -249,7 +286,7 @@ fn place(rel: &str, game: &Names<'_>) -> Place {
         let mut path = folders.to_vec();
         path.push(&named);
         if let Some(p) = try_name(&path) {
-            return Place::Change(p);
+            return Place::Change(vec![p]);
         }
     }
     // A file of the game by its last folders, or a new one below the game's.
@@ -339,10 +376,12 @@ impl Mods {
         for (to, rel, source) in placed {
             match to {
                 Place::File(_) => {}
-                Place::Change(p) => {
+                Place::Change(paths) => {
                     let name = rel.rsplit(['/', '\\']).next().unwrap_or(&rel).to_lowercase();
                     let change = Change { name, from: from.clone(), source };
-                    self.changes.entry(p).or_default().push(change);
+                    for p in paths {
+                        self.changes.entry(p).or_default().push(change.clone());
+                    }
                     m.used += 1;
                 }
                 Place::Unclear(n) => {
@@ -415,13 +454,17 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    const GAME: [&str; 6] = [
+    const GAME: [&str; 10] = [
         "ffx_data/gamedata/ps3data/chr/pc/c001/tex/d3d11/body.dds.phyre",
         "ffx_data/gamedata/ps3data/chr/pc/c002/tex/d3d11/body.dds.phyre",
         "ffx_data/gamedata/ps3data/chr/pc/c001/mdl/d3d11/c001.dae.phyre",
         "ffx_data/gamedata/ps3data/sound_pc/sfx/us/0001.fsb",
         "ffx_ps2/ffx/master/new_uspc/battle/kernel/command.bin",
         "ffx_data/gamedata/ps3data/savedataicons/185.png",
+        "ffx_ps2/ffx/master/jppc/battle/kernel/command.bin",
+        "ffx_ps2/ffx2/master/jppc/battle/kernel/command.bin",
+        "ffx_ps2/ffx/master/jppc/battle/mon/_m001/m001.bin",
+        "ffx_ps2/ffx/master/jppc/battle/mon/_m002/m002.bin",
     ];
 
     #[test]
@@ -429,7 +472,7 @@ mod tests {
         let game = Names::new(GAME.into_iter());
         let at = |rel: &str| place(rel, &game);
         let file = |p: &str| Place::File(p.into());
-        let change = |p: &str| Place::Change(p.into());
+        let change = |p: &str| Place::Change(vec![p.into()]);
         // The original loader's shape, with folders around it too; a new file below the game's folders.
         assert_eq!(at(GAME[0]), file(GAME[0]));
         assert_eq!(at(&format!("pack/data/mods/{}", GAME[3])), file(GAME[3]));
@@ -438,7 +481,10 @@ mod tests {
         assert_eq!(at(&GAME[0].replace(".dds.phyre", ".png")), change(GAME[0]));
         assert_eq!(at(&GAME[0].replace(".phyre", "")), change(GAME[0]));
         assert_eq!(at("c001.glb"), change(GAME[2]));
-        assert_eq!(at("balance/command.csv"), change(GAME[4]));
+        // A table in every language, or in one; all the monsters.
+        assert_eq!(at("balance/command.csv"), Place::Change(vec![GAME[6].into(), GAME[4].into()]));
+        assert_eq!(at("new_uspc/battle/kernel/command.csv"), change(GAME[4]));
+        assert_eq!(at("monsters.csv"), Place::Change(vec![GAME[8].into(), GAME[9].into()]));
         assert_eq!(at("0001.fsb/voice_1.wav"), change(GAME[3]));
         assert_eq!(at("0001/voice_1.wav"), change(GAME[3]));
         // The game's own pictures in a common format are files of their own.
@@ -447,6 +493,10 @@ mod tests {
         assert_eq!(at("body.png"), Place::Unclear(2));
         assert_eq!(at("c002/tex/d3d11/body.png"), change(GAME[1]));
         assert_eq!(at("c001.dae.phyre"), file(GAME[2]));
+        // Of one in each game, FFX's.
+        let both = Names::new(["ffx-2_data/x/a.dds.phyre", "ffx_data/x/a.dds.phyre"].into_iter());
+        assert_eq!(place("a.png", &both), change("ffx_data/x/a.dds.phyre"));
+        assert_eq!(place("ffx-2_data/x/a.png", &both), change("ffx-2_data/x/a.dds.phyre"));
         assert_eq!(at("readme.txt"), Place::Nowhere);
     }
 
@@ -459,15 +509,15 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, d).unwrap();
         };
-        put("MODS/10-first/command.bin", b"first");
+        put("MODS/10-first/new_uspc/battle/kernel/command.bin", b"first");
         put("MODS/10-first/c001/tex/d3d11/body.png", b"first picture");
-        put("MODS/_off/command.bin", b"off");
+        put("MODS/_off/new_uspc/battle/kernel/command.bin", b"off");
         put("MODS/0001/a.wav", b"loose sound's folder is a mod");
         put(&format!("data/mods/{}", GAME[0]), b"the original loader's");
         let mut z = zip::ZipWriter::new(File::create(dir.join("MODS/20-second.ZIP")).unwrap());
         let how = zip::write::SimpleFileOptions::default();
         for (n, m, d) in [
-            ("inside/command.bin", zip::CompressionMethod::Stored, &b"second, stored"[..]),
+            ("new_uspc/battle/kernel/command.bin", zip::CompressionMethod::Stored, &b"second, stored"[..]),
             ("c001/tex/d3d11/body.png", zip::CompressionMethod::Deflated, b"second picture"),
         ] {
             z.start_file(n, how.compression_method(m)).unwrap();

@@ -1,6 +1,6 @@
 //! Models and motions of a real installation out to glTF and back again (runs only when `AERUGO_GAME_DIR` is set).
 
-use aerugo_formats::change::model::{Export, into_cluster, into_motions};
+use aerugo_formats::change::model::{Export, into_cluster, into_motions, motion_name};
 use aerugo_formats::mesh::{self, Model};
 use aerugo_formats::motion::{MotionGroup, motion_dir};
 use aerugo_formats::phyre::Cluster;
@@ -149,14 +149,9 @@ fn motions_come_back_as_they_went() {
             .flat_map(|(g, x)| x.motions.iter().enumerate().map(move |(n, m)| (g, n, m.clone())))
             .take(6)
             .collect();
-        let e = Export {
-            name: "x",
-            cluster: &c,
-            picture: &|_| None,
-            motions: motions.clone(),
-            motion_scale: 0.01,
-        };
-        let Ok(made) = into_motions(&base, &e.write().unwrap()) else { continue };
+        let named = motions.iter().map(|(g, n, m)| (motion_name(*g, *n), m.clone())).collect();
+        let e = Export { name: "x", cluster: &c, picture: &|_| None, motions: named, motion_scale: 0.01 };
+        let Ok(made) = into_motions(&base, &e.write().unwrap(), "x") else { continue };
         let back = MotionGroup::parse_all(&made).unwrap();
         for (g, n, m) in &motions {
             let b = &back[*g].motions[*n];

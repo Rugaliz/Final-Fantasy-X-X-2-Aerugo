@@ -5,6 +5,7 @@ pub mod gltf;
 pub mod model;
 pub mod picture;
 pub mod sound;
+pub mod table;
 
 use aerugo_vfs::mods::{Change, Convert};
 
@@ -37,7 +38,14 @@ impl Convert for Converter {
         }
         if path.ends_with(".mgrp") {
             for (c, data) in changes {
-                made = model::into_motions(&made, data).map_err(|e| format!("{}: {e}", c.name))?;
+                let own = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".mgrp");
+                made = model::into_motions(&made, data, own).map_err(|e| format!("{}: {e}", c.name))?;
+            }
+            return Ok(made);
+        }
+        if table::is_table(path) {
+            for (c, data) in changes {
+                made = table::changed(path, &made, data).map_err(|e| format!("{}: {e}", c.name))?;
             }
             return Ok(made);
         }

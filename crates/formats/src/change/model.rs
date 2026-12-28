@@ -22,8 +22,9 @@ fn game_to_file() -> Mat4 {
     Mat4::from_scale(Vec3::splat(0.1)) * Mat4::from_rotation_x(std::f32::consts::PI)
 }
 
-/// What one of the game's motions is called as an animation.
-fn motion_name(group: usize, number: usize) -> String {
+/// What one of the game's motions is called as an animation (in a model's file with its motion file's name before it:
+/// `resident0_group0_motion3`).
+pub fn motion_name(group: usize, number: usize) -> String {
     format!("group{group}_motion{number}")
 }
 
@@ -68,8 +69,8 @@ pub struct Export<'a> {
     pub cluster: &'a Cluster,
     /// A texture's picture by its asset name, as a PNG file.
     pub picture: &'a dyn Fn(&str) -> Option<Vec<u8>>,
-    /// The motions by their group and number in it.
-    pub motions: Vec<(usize, usize, Motion)>,
+    /// The motions by their names (see [`motion_name`]).
+    pub motions: Vec<(String, Motion)>,
     /// What the motions' lengths are multiplied by.
     pub motion_scale: f32,
 }
@@ -129,8 +130,8 @@ impl Export<'_> {
             top.push(w.push("nodes", node));
         }
         if let Some((sk, nodes)) = &moved {
-            for (group, number, motion) in &self.motions {
-                animation(&mut w, sk, nodes, motion, &motion_name(*group, *number), self.motion_scale);
+            for (name, motion) in &self.motions {
+                animation(&mut w, sk, nodes, motion, name, self.motion_scale);
             }
         }
         let matrix = game_to_file().to_cols_array();
@@ -831,8 +832,9 @@ fn widen_bounds(
 const RECORD: usize = 16;
 const RECORD_MOTION: usize = 0xC;
 
-/// A motion file with the animations of a `.glb` file in it, each in the place its name says.
-pub fn into_motions(base: &[u8], file: &[u8]) -> Result<Vec<u8>, String> {
+/// A motion file with the animations of a `.glb` file in it, each in the place its name says. `own` is the motion file's
+/// name: an animation with another's before its own name is not for it.
+pub fn into_motions(base: &[u8], file: &[u8], own: &str) -> Result<Vec<u8>, String> {
     let d = Document::parse(file)?;
     let groups = MotionGroup::parse_all(base).map_err(|e| e.to_string())?;
     let word = |at: usize| {
@@ -845,7 +847,11 @@ pub fn into_motions(base: &[u8], file: &[u8]) -> Result<Vec<u8>, String> {
     let mut used = 0;
     for a in d.list("animations") {
         let name = a["name"].as_str().unwrap_or("");
-        let place = name.trim().strip_prefix("group").and_then(|n| {
+        let (of, place) = name.trim().split_once("group").unwrap_or(("", ""));
+        if !of.is_empty() && of.trim_end_matches('_') != own {
+            continue;
+        }
+        let place = Some(place).and_then(|n| {
             let (g, n) = n.split_once("_motion")?;
             let digits = n.find(|c: char| !c.is_ascii_digit()).unwrap_or(n.len());
             Some((g.parse::<usize>().ok()?, n[..digits].parse::<usize>().ok()?))
