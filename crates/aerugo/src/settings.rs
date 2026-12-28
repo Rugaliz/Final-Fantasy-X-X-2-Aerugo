@@ -76,6 +76,8 @@ pub struct GraphicsSettings {
     pub render_scale: u32,
     /// Aerugo's own: a 3D picture smaller than the window is enlarged with its edges kept.
     pub upscale: bool,
+    /// Characters throw a shadow where they touch things (Aerugo's own).
+    pub contact_shadows: bool,
     pub auto_scale: bool,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
@@ -313,6 +315,7 @@ impl Default for GraphicsSettings {
             deep_colour: true,
             render_scale: 100,
             upscale: false,
+            contact_shadows: false,
             auto_scale: false,
             wide_bars: false,
             texture_quality: 0,
@@ -393,6 +396,7 @@ impl GraphicsSettings {
             smooth_motion: self.smooth_motion,
             render_scale: self.render_scale.clamp(50, 200),
             upscale: self.upscale,
+            contact_shadows: self.contact_shadows,
             wide_bars: self.wide_bars,
         }
     }

@@ -9,6 +9,7 @@ pub mod enlarge;
 mod fast_hash;
 pub mod finish;
 pub mod game;
+pub mod occlude;
 pub mod offscreen;
 pub mod quad;
 pub mod renderer;

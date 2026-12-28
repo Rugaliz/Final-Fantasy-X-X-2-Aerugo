@@ -3104,8 +3104,19 @@ impl FieldView {
             && !fades_in_scene
             && !matches!(snap.event, 0x163 | 0x164)
             && (!layer2d.shapes.is_empty() || layer2d.guide_map.is_some() || layer2d.title_water.is_some());
+        // (The strongest of the lights the characters stand in, towards it in the scene's space.)
+        let strength = |c: [f32; 3]| c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+        let main_light = cl
+            .lights
+            .iter()
+            .filter(|(_, c)| strength(*c) > 0.0)
+            .max_by(|a, b| strength(a.1).total_cmp(&strength(b.1)))
+            .map(|(d, _)| [-d[0], -d[1], d[2]]);
         let post = crate::phyre::post::PostSettings {
-            hdao,
+            hdao: if hdao > 3 { 0 } else { hdao },
+            own_occlusion: hdao > 3,
+            contact_shadows: picture.contact_shadows,
+            main_light,
             // The scene context's glow as the map's set-up left it (PhyreScene::setupPostProcessParams: the
             // GlobalCamera's, its lower threshold at least 0.35, off on Zanarkand's dock and two demo maps).
             glow: settings.as_ref().filter(|_| picture.glow).map(|_| snap.scene_glow),

@@ -63,6 +63,11 @@ pub struct ScreenWave {
 pub struct PostSettings {
     /// HDAO level: 0 off, 1–3 (6, 12 or 20 rings).
     pub hdao: u32,
+    /// Aerugo's own: the full ambient occlusion in its place, and characters' contact shadows.
+    pub own_occlusion: bool,
+    pub contact_shadows: bool,
+    /// The direction towards the characters' strongest light (the scene's space), and the fog's depths.
+    pub main_light: Option<[f32; 3]>,
     /// The map's glow (upper and lower threshold, gain, spread), if it has one.
     pub glow: Option<[f32; 4]>,
     pub unsharp: bool,
@@ -219,6 +224,42 @@ pub struct PostChain {
     wave_step: Option<u64>,
     /// The enlarged picture's targets and their size.
     upscaled: Option<((u32, u32), [TargetHandle; 2])>,
+    /// Aerugo's own occlusion's targets and their size.
+    occluded: Option<((u32, u32), [TargetHandle; 2])>,
+}
+
+/// How far Aerugo's own occlusion and its contact shadows reach (the scene's units; a character is about 17 high), and how
+/// strong they are.
+const OWN_REACH: f32 = 5.0;
+const OWN_STRENGTH: f32 = 0.6;
+const CONTACT_REACH: f32 = 3.0;
+const CONTACT_ON_CHARACTERS: f32 = 0.35;
+const CONTACT_ON_SCENERY: f32 = 0.6;
+
+/// What the occlusion's shader is told of a scene.
+fn occlusion_scene(scene: &SceneConstants, s: &PostSettings) -> aerugo_gfx::occlude::OccludeScene {
+    let p = scene.projection;
+    let seen = |d: [f32; 3], dark: f32| {
+        let d = scene.view.transform_vector3(glam::Vec3::from(d)).normalize_or_zero();
+        [d.x, d.y, d.z, dark]
+    };
+    // (A scene without fog: far enough that nothing of it fades.)
+    let fog = scene.fog_far > scene.fog_near && scene.fog_far > 0.0;
+    let (near, far) = if fog { (scene.fog_near, scene.fog_far) } else { (2000.0, 4000.0) };
+    let contact = |dark: f32| if s.contact_shadows { dark } else { 0.0 };
+    let main = s.main_light.map_or([0.0; 4], |l| seen(l, contact(CONTACT_ON_CHARACTERS)));
+    aerugo_gfx::occlude::OccludeScene {
+        lens: [p.x_axis.x, p.y_axis.y, p.z_axis.x, p.z_axis.y],
+        range: [scene.near, scene.far, near.max(0.0), far],
+        on_characters: main,
+        on_scenery: seen([0.0, 1.0, 0.0], contact(CONTACT_ON_SCENERY)),
+        reach: [
+            OWN_REACH,
+            if s.own_occlusion { OWN_STRENGTH } else { 0.0 },
+            CONTACT_REACH,
+            std::env::var("AERUGO_SHOW_NORMALS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+        ],
+    }
 }
 
 /// Vertex data as the frame's own bytes.
@@ -260,31 +301,40 @@ impl PostChain {
     }
 
     /// The targets for the enlarged picture: between its two passes, and the finished one.
-    fn upscale_targets(
-        &mut self,
+    fn upscale_targets(&mut self, renderer: &mut Renderer, size: (u32, u32)) -> Option<[TargetHandle; 2]> {
+        Self::pair(&mut self.upscaled, renderer, size)
+    }
+
+    fn occlusion_targets(&mut self, renderer: &mut Renderer, size: (u32, u32)) -> Option<[TargetHandle; 2]> {
+        Self::pair(&mut self.occluded, renderer, size)
+    }
+
+    /// Two targets of half floats, made when first asked for or when the size is another.
+    fn pair(
+        kept: &mut Option<((u32, u32), [TargetHandle; 2])>,
         renderer: &mut Renderer,
         (width, height): (u32, u32),
     ) -> Option<[TargetHandle; 2]> {
-        if let Some((size, t)) = self.upscaled {
+        if let Some((size, t)) = *kept {
             if size == (width, height) {
                 return Some(t);
             }
             t.into_iter().for_each(|h| renderer.destroy_target(h));
-            self.upscaled = None;
+            *kept = None;
         }
         let mut make = || {
             renderer
                 .create_target(&TargetDesc { width, height, dxgi_format: 10, samples: 1 })
-                .map_err(|e| log::warn!("upscale target: {e:#}"))
+                .map_err(|e| log::warn!("half float target: {e:#}"))
                 .ok()
         };
         let t = [make()?, make()?];
-        self.upscaled = Some(((width, height), t));
+        *kept = Some(((width, height), t));
         Some(t)
     }
 
     fn drop_targets(&mut self, renderer: &mut Renderer) {
-        if let Some((_, t)) = self.upscaled.take() {
+        for (_, t) in [self.upscaled.take(), self.occluded.take()].into_iter().flatten() {
             t.into_iter().for_each(|h| renderer.destroy_target(h));
         }
         let Some(t) = self.targets.take() else { return };
@@ -1483,6 +1533,56 @@ impl PostChain {
                 None,
                 full,
                 quad,
+                scene,
+                an,
+                ops,
+            );
+            now_in!(b);
+        }
+        if (s.own_occlusion || s.contact_shadows)
+            && s.broken_screen.is_none()
+            && let Some([between, light]) = self.occlusion_targets(renderer, full)
+        {
+            ops.push(GameOp::Mark("own occlusion"));
+            // (Without multisampling the scene's depth is read as it is.)
+            let mut depth = depth_ms;
+            if msaa > 1 {
+                self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+                self.pass(
+                    vfs,
+                    renderer,
+                    programs,
+                    game,
+                    "copybuffer",
+                    &format!("ResolveDepthBuffer{msaa}"),
+                    "copy",
+                    &[(&format!("DepthBuffer{msaa}"), tex(depth_ms))],
+                    TargetRef::Target(t.depth),
+                    None,
+                    full,
+                    Shape::Triangle,
+                    scene,
+                    an,
+                    ops,
+                );
+                depth = t.depth;
+            }
+            let told = Box::new(occlusion_scene(scene, s));
+            ops.push(GameOp::Occlude { depth, normal: t.normal, between, dst: light, scene: told });
+            // (The game's own last step: the picture times the light.)
+            self.pass(
+                vfs,
+                renderer,
+                programs,
+                game,
+                "hdao",
+                "HDAO_Combine",
+                "hdao",
+                &[("g_aoTex", tex(light)), ("g_mainTex", tex(t.resolved))],
+                TargetRef::Target(t.b),
+                None,
+                full,
+                Shape::Quad,
                 scene,
                 an,
                 ops,

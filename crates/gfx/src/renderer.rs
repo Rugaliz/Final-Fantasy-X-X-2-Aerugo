@@ -140,6 +140,8 @@ pub struct PictureSettings {
     pub render_scale: u32,
     /// A smaller 3D picture is enlarged with its edges kept.
     pub upscale: bool,
+    /// Characters throw a shadow where they touch things.
+    pub contact_shadows: bool,
     /// The whole picture kept 16:9 in windows of another shape.
     pub wide_bars: bool,
 }
@@ -158,6 +160,7 @@ impl Default for PictureSettings {
             smooth_motion: true,
             render_scale: 100,
             upscale: false,
+            contact_shadows: false,
             wide_bars: false,
         }
     }
@@ -525,7 +528,7 @@ impl Renderer {
 
     /// The remaster's ambient occlusion (its HDAO setting): 0 off, 1 low, 2 medium, 3 high.
     pub fn set_hdao(&mut self, level: u32) {
-        self.scene.hdao_level = level.min(3);
+        self.scene.hdao_level = level.min(4);
     }
 
     /// The remaster's shadow setting (0 none, 1–3 the map size).

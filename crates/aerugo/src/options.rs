@@ -27,6 +27,7 @@ pub enum Id {
     Msaa,
     EdgeFilter,
     Occlusion,
+    ContactShadows,
     Sharpen,
     Glow,
     MotionBlur,
@@ -77,7 +78,7 @@ use Id::*;
 
 const DISPLAY: [Id; 9] =
     [WindowSize, FullScreen, Sync, FrameLimit, VariableRate, KeepWide, RenderScale, Upscale, Brightness];
-const PICTURE: [Id; 13] = [
+const PICTURE: [Id; 14] = [
     Id::Preset,
     TextureQuality,
     TextureEnlarge,
@@ -86,6 +87,7 @@ const PICTURE: [Id; 13] = [
     Msaa,
     EdgeFilter,
     Occlusion,
+    ContactShadows,
     Sharpen,
     Glow,
     MotionBlur,
@@ -286,6 +288,10 @@ impl Id {
             Msaa => line("Anti-aliasing (MSAA)", 0x24e),
             EdgeFilter => line("Edge smoothing (post filter)", 0x258),
             Occlusion => line("Ambient occlusion", 0x264),
+            ContactShadows => ours(
+                "Contact shadows",
+                ["Ombres de contact", "Sombras de contacto", "Kontaktschatten", "Ombre di contatto"],
+            ),
             Sharpen => line("Sharpen (unsharp mask)", 0x260),
             Glow => ours("Glow", ["Halo lumineux", "Resplandor", "Leuchteffekt", "Bagliore"]),
             MotionBlur => ours(
@@ -445,7 +451,24 @@ impl Id {
             Shadow => line("The shadows' fineness.", 0x245),
             Msaa => line("Smooth edges. Ambient occlusion needs it.", 0x24f),
             EdgeFilter => line("Smooths the edges left in the finished picture.", 0x259),
-            Occlusion => line("Soft shade in corners and folds. Needs anti-aliasing (MSAA).", 0x265),
+            Occlusion => ours(
+                "Soft shade in corners and folds. Full is Aerugo's own; the others are the game's and need MSAA.",
+                [
+                    "Ombre douce dans les coins. Complète est d'Aerugo ; les autres, du jeu, demandent le MSAA.",
+                    "Sombra suave en rincones. Completa es de Aerugo; las otras, del juego, necesitan MSAA.",
+                    "Weiche Schatten in Ecken. Voll ist von Aerugo; die anderen sind die des Spiels und brauchen MSAA.",
+                    "Ombra morbida negli angoli. Completa è di Aerugo; le altre, del gioco, richiedono l'MSAA.",
+                ],
+            ),
+            ContactShadows => ours(
+                "Characters throw a fine shadow on themselves and on what they stand on.",
+                [
+                    "Les personnages portent une ombre fine sur eux-mêmes et sur le sol.",
+                    "Los personajes proyectan una sombra fina sobre sí mismos y el suelo.",
+                    "Figuren werfen einen feinen Schatten auf sich selbst und auf den Boden.",
+                    "I personaggi proiettano un'ombra sottile su di sé e sul terreno.",
+                ],
+            ),
             Sharpen => line("The remaster's sharpening of the finished picture.", 0x261),
             Glow => ours(
                 "Bright places shine over their edges, as the game draws them.",
@@ -605,8 +628,10 @@ impl Id {
             vec![line("Low", l), line("Medium", m), line("High", h)]
         };
         Kind::Choice(match self {
-            VariableRate | KeepWide | Upscale | Sharpen | Glow | MotionBlur | SmoothMotion | DeepColour
-            | Mute | MuteAway | Night | SkipIntro | Vibration | SwapConfirm => return Kind::Switch,
+            VariableRate | KeepWide | ContactShadows | Upscale | Sharpen | Glow | MotionBlur
+            | SmoothMotion | DeepColour | Mute | MuteAway | Night | SkipIntro | Vibration | SwapConfirm => {
+                return Kind::Switch;
+            }
             Brightness | Master | Music | Effects | Voices => return Kind::Bar,
             Id::Listening => vec![
                 ours("Speakers", ["Enceintes", "Altavoces", "Lautsprecher", "Casse"]),
@@ -687,6 +712,7 @@ impl Id {
             Occlusion => {
                 let mut v = vec![line("Off", 0x266)];
                 v.extend([line("Low", 0x267), line("Medium", 0x268), line("High", 0x269)]);
+                v.push(ours("Full", ["Complète", "Completa", "Voll", "Completa"]));
                 v
             }
             Soundtrack => [MusicSet::Arranged, MusicSet::Original].map(|m| same(m.label())).to_vec(),
@@ -733,7 +759,8 @@ impl Id {
                     i32::from(g.fxaa)
                 }
             }
-            Occlusion => g.hdao.min(3) as i32,
+            Occlusion => g.hdao.min(4) as i32,
+            ContactShadows => i32::from(g.contact_shadows),
             Upscale => i32::from(g.upscale),
             Sharpen => i32::from(g.sharpen),
             Glow => i32::from(g.glow),
@@ -809,7 +836,8 @@ impl Id {
                 s.graphics.fxaa = at == 1;
                 s.graphics.smaa = at.saturating_sub(1).min(4) as u32;
             }
-            Occlusion => s.graphics.hdao = at.min(3) as u32,
+            Occlusion => s.graphics.hdao = at.min(4) as u32,
+            ContactShadows => s.graphics.contact_shadows = on,
             Upscale => s.graphics.upscale = on,
             Sharpen => s.graphics.sharpen = on,
             Glow => s.graphics.glow = on,

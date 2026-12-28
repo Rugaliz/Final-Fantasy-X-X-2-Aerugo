@@ -367,6 +367,14 @@ pub enum GameOp {
         between: TargetHandle,
         dst: TargetHandle,
     },
+    /// How much light reaches each point, from the scene's depth and normals (the others are half floats).
+    Occlude {
+        depth: TargetHandle,
+        normal: TargetHandle,
+        between: TargetHandle,
+        dst: TargetHandle,
+        scene: Box<crate::occlude::OccludeScene>,
+    },
     /// What the operations after it are called in the card's times (`AERUGO_FRAME_LOG`; nothing otherwise).
     Mark(&'static str),
 }
@@ -702,6 +710,7 @@ pub(crate) struct GameState {
     zero: Option<Buffer>,
     /// Made when a frame first asks for it.
     upscaler: Option<crate::upscale::Upscaler>,
+    occluder: Option<crate::occlude::Occluder>,
     uniform_align: u64,
     depth_fallback: bool,
     skipped: std::collections::HashSet<ProgramHandle>,
@@ -862,6 +871,9 @@ impl GameState {
                     used.extend(of(dst));
                 }
                 GameOp::Upscale { src, between, dst } => used.extend([src.0, between.0, dst.0]),
+                GameOp::Occlude { depth, normal, between, dst, .. } => {
+                    used.extend([depth.0, normal.0, between.0, dst.0]);
+                }
                 GameOp::Draw(d) => used.extend(d.images.iter().filter_map(|i| match i.2 {
                     ImageRef::Target(t) => Some(t.0),
                     ImageRef::Texture(_) => None,
@@ -1537,6 +1549,31 @@ impl GameState {
                         }
                     }
                 }
+                GameOp::Occlude { depth, normal, between, dst, scene } => {
+                    end(&mut rendering);
+                    use crate::occlude::{Occluder, Pass};
+                    if self.occluder.is_none() {
+                        self.occluder = Some(Occluder::new(ctx)?);
+                    }
+                    for (from, to, pass) in
+                        [(*depth, *between, Pass::Occlude), (*between, *dst, Pass::Soften)]
+                    {
+                        let view = |h: TargetHandle| self.targets.get(&h.0).map(|i| i.sample_view);
+                        let target = |h: TargetHandle| self.target_of(TargetRef::Target(h), out);
+                        let (Some(f), Some(n), Some(t)) = (target(from), target(*normal), target(to)) else {
+                            continue;
+                        };
+                        let (Some(fv), Some(nv), Some(tv)) = (view(from), view(*normal), view(to)) else {
+                            continue;
+                        };
+                        self.transition(ctx, cmd, f.0, f.2, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                        self.transition(ctx, cmd, n.0, n.2, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                        self.transition(ctx, cmd, t.0, t.2, vk::ImageLayout::GENERAL);
+                        if let Some(o) = &self.occluder {
+                            o.record(ctx, cmd, self.frames[frame].pool, pass, scene, (fv, nv, tv), t.3)?;
+                        }
+                    }
+                }
                 GameOp::Draw(draw) => {
                     // Images the draw samples must be readable before rendering starts.
                     let mut reads = Vec::new();
@@ -1951,6 +1988,10 @@ impl GameState {
         if let Some(mut u) = self.upscaler.take() {
             // SAFETY: the device is idle.
             unsafe { u.destroy(ctx) };
+        }
+        if let Some(mut o) = self.occluder.take() {
+            // SAFETY: the device is idle.
+            unsafe { o.destroy(ctx) };
         }
         if let Some(mut z) = self.zero.take() {
             // SAFETY: as above.

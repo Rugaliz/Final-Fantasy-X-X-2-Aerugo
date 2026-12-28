@@ -1,0 +1,43 @@
+#version 450
+// The grain taken out of what `occlude.comp` made: the mean of the points around that lie on the same surface.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D from_texture;
+layout(set = 0, binding = 1) uniform texture2D normal_texture;
+layout(set = 0, binding = 2) uniform sampler any_sampler;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D to_image;
+
+void main() {
+    ivec2 size = textureSize(sampler2D(from_texture, any_sampler), 0);
+    ivec2 to = ivec2(gl_GlobalInvocationID.xy);
+    if (to.x >= size.x || to.y >= size.y) {
+        return;
+    }
+    vec4 own = texelFetch(sampler2D(from_texture, any_sampler), to, 0);
+    vec4 mark = texelFetch(sampler2D(normal_texture, any_sampler), to, 0);
+    // (How the depth changes across the surface itself: a floor seen flat is not an edge.)
+    float dx = 0.0;
+    float dy = 0.0;
+    float left = texelFetch(sampler2D(from_texture, any_sampler), max(to - ivec2(1, 0), ivec2(0, 0)), 0).y - own.y;
+    float right = texelFetch(sampler2D(from_texture, any_sampler), min(to + ivec2(1, 0), size - ivec2(1, 1)), 0).y - own.y;
+    float up = texelFetch(sampler2D(from_texture, any_sampler), max(to - ivec2(0, 1), ivec2(0, 0)), 0).y - own.y;
+    float down = texelFetch(sampler2D(from_texture, any_sampler), min(to + ivec2(0, 1), size - ivec2(1, 1)), 0).y - own.y;
+    dx = abs(left) < abs(right) ? -left : right;
+    dy = abs(up) < abs(down) ? -up : down;
+    float sum = 0.0;
+    float all = 0.0;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            ivec2 q = clamp(to + ivec2(x, y), ivec2(0, 0), size - ivec2(1, 1));
+            vec4 s = texelFetch(sampler2D(from_texture, any_sampler), q, 0);
+            vec4 m = texelFetch(sampler2D(normal_texture, any_sampler), q, 0);
+            float expected = own.y + dx * float(x) + dy * float(y);
+            float near = max(1.0 - abs(s.y - expected) / (own.y * 0.01 + 0.05), 0.0);
+            float alike = max(1.0 - 3.0 * length(m.rgb - mark.rgb), 0.0);
+            float w = near * alike + 0.0001;
+            sum += s.x * w;
+            all += w;
+        }
+    }
+    // (The game's own step that takes it reads it from the bottom up.)
+    imageStore(to_image, ivec2(to.x, size.y - 1 - to.y), vec4(sum / all, own.y, 0.0, 1.0));
+}
