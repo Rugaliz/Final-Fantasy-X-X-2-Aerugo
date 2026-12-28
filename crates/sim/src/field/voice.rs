@@ -197,11 +197,7 @@ impl VoiceState {
 
         let ticks = (|| {
             let (bank, name) = self.locate(vfs, event, voice)?;
-            let first = vfs.read_range(&bank, 0, 0x40).ok()?;
-            let len = aerugo_formats::fsb::Bank::header_len(&first).ok()?;
-            let head = vfs.read_range(&bank, 0, len as u64).ok()?;
-            let total = vfs.size(&bank)? as usize;
-            let b = aerugo_formats::fsb::Bank::parse_header(&head, total).ok()?;
+            let b = aerugo_formats::fsb::Bank::open(vfs, &bank).ok()?;
             let s = b.samples.iter().find(|s| s.name == name)?;
             let ticks = (u64::from(s.frames) * u64::from(crate::tick::GAME_TICK_HZ))
                 .div_ceil(u64::from(s.rate.max(1)));

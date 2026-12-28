@@ -107,6 +107,17 @@ pub enum ViewerAction {
     Settings,
 }
 
+/// The player's mods over the game's files: those in the game's folder, then those in Aerugo's own. None with
+/// `AERUGO_NO_MODS`.
+fn lay_mods(vfs: &mut Vfs, install: &Install) {
+    if std::env::var_os("AERUGO_NO_MODS").is_some() {
+        return;
+    }
+    let mut folders = aerugo_vfs::mods::folders_in(&install.root);
+    folders.extend(aerugo_vfs::mods::folders_in(&aerugo_platform::user_dir()));
+    vfs.mount_mods(&folders, Arc::new(aerugo_formats::change::Converter));
+}
+
 impl Viewer {
     /// Mounts the archives of `install`. Errors are shown in the viewer instead of failing.
     pub fn open(
@@ -129,7 +140,10 @@ impl Viewer {
             Some(install) => {
                 let mut vfs = Vfs::new();
                 match vfs.mount_install(install) {
-                    Ok(()) => (Some(Arc::new(vfs)), None),
+                    Ok(()) => {
+                        lay_mods(&mut vfs, install);
+                        (Some(Arc::new(vfs)), None)
+                    }
                     Err(e) => (None, Some(format!("Could not open the archives: {e}"))),
                 }
             }

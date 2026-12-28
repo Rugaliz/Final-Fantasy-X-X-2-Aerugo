@@ -13,6 +13,7 @@ pub enum TexFormat {
     Bc1,
     Bc2,
     Bc3,
+    Bc7,
     Rgba8,
     Bgra8,
     /// Single channel, shown as grey.
@@ -25,6 +26,7 @@ impl TexFormat {
             TexFormat::Bc1 => vk::Format::BC1_RGBA_UNORM_BLOCK,
             TexFormat::Bc2 => vk::Format::BC2_UNORM_BLOCK,
             TexFormat::Bc3 => vk::Format::BC3_UNORM_BLOCK,
+            TexFormat::Bc7 => vk::Format::BC7_UNORM_BLOCK,
             TexFormat::Rgba8 => vk::Format::R8G8B8A8_UNORM,
             TexFormat::Bgra8 => vk::Format::B8G8R8A8_UNORM,
             TexFormat::R8 => vk::Format::R8_UNORM,
@@ -37,6 +39,7 @@ impl TexFormat {
             TexFormat::Bc1 => vk::Format::BC1_RGBA_SRGB_BLOCK,
             TexFormat::Bc2 => vk::Format::BC2_SRGB_BLOCK,
             TexFormat::Bc3 => vk::Format::BC3_SRGB_BLOCK,
+            TexFormat::Bc7 => vk::Format::BC7_SRGB_BLOCK,
             TexFormat::Rgba8 => vk::Format::R8G8B8A8_SRGB,
             TexFormat::Bgra8 => vk::Format::B8G8R8A8_SRGB,
             TexFormat::R8 => vk::Format::R8_UNORM,
@@ -46,7 +49,7 @@ impl TexFormat {
     fn block(self) -> (u32, usize) {
         match self {
             TexFormat::Bc1 => (4, 8),
-            TexFormat::Bc2 | TexFormat::Bc3 => (4, 16),
+            TexFormat::Bc2 | TexFormat::Bc3 | TexFormat::Bc7 => (4, 16),
             TexFormat::Rgba8 | TexFormat::Bgra8 => (1, 4),
             TexFormat::R8 => (1, 1),
         }

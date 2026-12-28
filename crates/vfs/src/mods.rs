@@ -20,17 +20,9 @@ use crate::vbf::{normalize_path, read_exact_at};
 /// The folders all of the game's paths start with: below one of them a file may be new.
 const ROOTS: [&str; 5] = ["ffx_data", "ffx-2_data", "ffx_ps2", "ffx-2_ps2", "metamenu"];
 /// The endings of common formats and those of the game's files they stand for.
-const STANDS_FOR: [(&str, &str); 8] = [
-    ("png", ".dds.phyre"),
-    ("tga", ".dds.phyre"),
-    ("jpg", ".dds.phyre"),
-    ("dds", ".dds.phyre"),
-    ("glb", ".dae.phyre"),
-    ("csv", ".bin"),
-    ("toml", ".bin"),
-    ("txt", ".bin"),
-];
-const SOUNDS: [&str; 3] = ["wav", "ogg", "flac"];
+const STANDS_FOR: [(&str, &str); 5] =
+    [("png", ".dds.phyre"), ("dds", ".dds.phyre"), ("glb", ".dae.phyre"), ("csv", ".bin"), ("toml", ".bin")];
+const SOUNDS: [&str; 2] = ["wav", "ogg"];
 const BANK: &str = ".fsb";
 
 /// A file of a mod: on the disk or in a zip.

@@ -198,6 +198,8 @@ pub struct ArrayRef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserFixup {
+    /// Where its record lies in the file: the type, the size, the place in the data.
+    pub record: usize,
     pub type_id: u32,
     pub data: Range<usize>,
 }
@@ -212,6 +214,8 @@ pub struct Cluster {
     pub namespace: Namespace,
     pub lists: Vec<InstanceList>,
     pub user_fixups: Vec<UserFixup>,
+    /// The bytes the user fixups' data lies in.
+    pub user_data: Range<usize>,
     pointers: HashMap<Slot, Pointer>,
     arrays: HashMap<(ObjectId, u32), ArrayRef>,
     pointer_arrays: HashMap<(ObjectId, u32), ArrayRef>,
@@ -564,13 +568,14 @@ impl Cluster {
         let pool = r.skip(header.user_fixup_data_size as usize, "user fixup data")?;
         let mut user_fixups = Vec::new();
         for _ in 0..header.user_fixup_count.min(1 << 20) {
+            let record = r.p;
             let type_id = r.u32("user fixups")?;
             let size = r.u32("user fixups")? as usize;
             let offset = r.u32("user fixups")? as usize;
             let start = pool.start + offset;
             let end =
                 start.checked_add(size).filter(|&e| e <= pool.end).ok_or(PhyreError::Bad("user fixup"))?;
-            user_fixups.push(UserFixup { type_id, data: start..end });
+            user_fixups.push(UserFixup { record, type_id, data: start..end });
         }
         // Header classes are not needed to read objects.
         r.skip(header.header_class_instance_count as usize * 4, "header classes")?;
@@ -581,6 +586,7 @@ impl Cluster {
             namespace,
             lists,
             user_fixups,
+            user_data: pool,
             pointers: HashMap::new(),
             arrays: HashMap::new(),
             pointer_arrays: HashMap::new(),
@@ -837,6 +843,13 @@ impl Cluster {
             };
         }
         None
+    }
+
+    /// Where a member of an object lies in the file.
+    pub fn member_range(&self, id: ObjectId, name: &str) -> Option<Range<usize>> {
+        let (m, l) = (self.member(id, name)?, self.list(id));
+        let start = l.objects.start + id.index as usize * l.object_size + m.offset as usize;
+        (m.offset + m.size <= l.object_size as u32).then_some(start..start + m.size as usize)
     }
 
     /// Raw bytes of a member.

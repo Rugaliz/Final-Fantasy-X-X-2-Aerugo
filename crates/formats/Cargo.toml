@@ -11,6 +11,9 @@ publish.workspace = true
 aerugo-vfs.workspace = true
 flate2.workspace = true
 jpeg-decoder.workspace = true
+lewton = { workspace = true, features = ["ogg"] }
+log.workspace = true
+png.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

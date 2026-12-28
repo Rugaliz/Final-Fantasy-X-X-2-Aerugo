@@ -2,6 +2,7 @@
 //! Functions that name archive paths take a [`Game`].
 
 pub mod camera;
+pub mod change;
 pub mod dxbc;
 pub mod effect;
 pub mod fev;

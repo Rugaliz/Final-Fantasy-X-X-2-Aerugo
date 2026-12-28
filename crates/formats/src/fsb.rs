@@ -2,6 +2,11 @@
 
 use std::ops::Range;
 
+use aerugo_vfs::Vfs;
+use aerugo_vfs::vbf::normalize_path;
+
+use crate::change::sound;
+
 const RATES: [u32; 11] = [4000, 8000, 11000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 96000];
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -35,6 +40,8 @@ pub struct Sample {
     pub looping: Option<(u32, u32)>,
     /// Encoded bytes in the bank.
     pub data: Range<usize>,
+    /// A mod's file stands for it: which of the bank's changes.
+    pub replaced: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +55,49 @@ fn u32_at(d: &[u8], at: usize) -> Result<u32> {
 }
 
 impl Bank {
+    /// A bank of the game with what the mods replace in it. Its header only: the samples are read one by one, with
+    /// [`Bank::read`].
+    pub fn open(vfs: &Vfs, path: &str) -> std::result::Result<Bank, String> {
+        let failed = |e: aerugo_vfs::VfsError| e.to_string();
+        let size = vfs.size(path).ok_or("missing")? as usize;
+        let first = vfs.read_range(path, 0, 0x40).map_err(failed)?;
+        let len = Bank::header_len(&first).map_err(|e| e.to_string())?;
+        let head = vfs.read_range(path, 0, len as u64).map_err(failed)?;
+        let mut bank = Bank::parse_header(&head, size).map_err(|e| e.to_string())?;
+        for (k, c) in vfs.mods().changes(&normalize_path(path)).iter().enumerate() {
+            let name = c.name.rsplit_once('.').map_or(&*c.name, |(n, _)| n);
+            let Some(s) = bank.samples.iter_mut().find(|s| s.name.eq_ignore_ascii_case(name)) else {
+                log::error!("mods: {}: {path} has no sample {name}", c.from);
+                continue;
+            };
+            match sound::info(&c.name, c.source.len().unwrap_or(0), &|at, n| c.source.read_range(at, n)) {
+                Ok(i) => {
+                    // Without loop points of its own, it loops where the game's does, or as a whole when it is shorter.
+                    let scaled =
+                        |v: u32| (u64::from(v) * u64::from(i.rate) / u64::from(s.rate.max(1))) as u32;
+                    let as_before = s.looping.map(|(a, b)| (scaled(a), scaled(b)));
+                    let whole = s.looping.map(|_| (0, i.frames - 1));
+                    s.looping = i.looping.or(as_before.filter(|(_, b)| *b < i.frames)).or(whole);
+                    (s.rate, s.channels, s.frames) = (i.rate, i.channels, i.frames);
+                    s.replaced = Some(k);
+                }
+                Err(e) => log::error!("mods: {}: {} cannot be used: {e}", c.from, c.name),
+            }
+        }
+        Ok(bank)
+    }
+
+    /// A sample of a bank opened with [`Bank::open`], decoded.
+    pub fn read(&self, vfs: &Vfs, path: &str, sample: &Sample) -> std::result::Result<Vec<i16>, String> {
+        if let Some(c) = sample.replaced.and_then(|k| vfs.mods().changes(&normalize_path(path)).get(k)) {
+            let data = c.source.read().map_err(|e| e.to_string())?;
+            return sound::samples(&c.name, &data);
+        }
+        let (start, len) = (sample.data.start as u64, sample.data.len() as u64);
+        let data = vfs.read_range(path, start, len).map_err(|e| e.to_string())?;
+        self.decode_data(sample, &data).map_err(|e| e.to_string())
+    }
+
     /// Bytes needed to parse a bank's header (sample headers and names), given its first 0x40 bytes.
     pub fn header_len(first: &[u8]) -> Result<usize> {
         if first.get(0..4) != Some(b"FSB5") {
@@ -151,6 +201,7 @@ impl Bank {
                 frames,
                 looping,
                 data: data_at + offset..data_at + end,
+                replaced: None,
             });
         }
         Ok(Bank { codec, samples })

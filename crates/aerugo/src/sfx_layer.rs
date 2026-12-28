@@ -392,11 +392,10 @@ impl SfxLayer {
                 let bank = self
                     .banks
                     .entry(project.bank.clone())
-                    .or_insert_with(|| load_bank(vfs, &project.bank))
+                    .or_insert_with(|| Bank::open(vfs, &project.bank).ok())
                     .as_ref()?;
                 let s = bank.samples.iter().find(|s| &s.name == name)?;
-                let data = vfs.read_range(&project.bank, s.data.start as u64, s.data.len() as u64).ok()?;
-                let pcm = bank.decode_data(s, &data).ok()?;
+                let pcm = bank.read(vfs, &project.bank, s).ok()?;
                 self.waves.insert(key.clone(), Sound::from_i16(&pcm, s.channels, s.rate, s.looping));
             }
             let mut sound = self.waves.get(&key)?.clone();
@@ -591,15 +590,6 @@ impl SfxLayer {
             i.stop(audio);
         }
     }
-}
-
-/// A bank's header (the sample data stays in the archive until a sequence starts).
-fn load_bank(vfs: &Vfs, path: &str) -> Option<Bank> {
-    let size = vfs.size(path)? as usize;
-    let first = vfs.read_range(path, 0, 0x40).ok()?;
-    let len = Bank::header_len(&first).ok()?;
-    let head = vfs.read_range(path, 0, len as u64).ok()?;
-    Bank::parse_header(&head, size).ok()
 }
 
 #[cfg(test)]

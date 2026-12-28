@@ -85,7 +85,7 @@ impl SoundBrowser {
         self.close(Some(audio));
         let Some(OpenBank { path, bank: Ok(bank), .. }) = &self.bank else { return };
         let Some(s) = bank.samples.get(index) else { return };
-        let Ok(pcm) = read_sample(vfs, path, bank, s) else { return };
+        let Ok(pcm) = bank.read(vfs, path, s) else { return };
         let sound = Sound::from_i16(&pcm, s.channels, s.rate, s.looping);
         let voice = audio.play(
             sound.clone(),
@@ -120,7 +120,7 @@ impl SoundBrowser {
         });
         if let Some(path) = picked {
             self.close(audio);
-            let bank = load_bank(vfs, &path);
+            let bank = Bank::open(vfs, &path);
             self.bank = Some(OpenBank { path, bank });
         }
         egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -284,7 +284,7 @@ impl SoundBrowser {
             })
             .collect();
         bank_paths.sort();
-        let banks = bank_paths.iter().filter_map(|p| Some((p.clone(), load_bank(vfs, p).ok()?))).collect();
+        let banks = bank_paths.iter().filter_map(|p| Some((p.clone(), Bank::open(vfs, p).ok()?))).collect();
         self.project = Some(OpenProject { resolved, project, banks });
     }
 
@@ -300,7 +300,7 @@ impl SoundBrowser {
             self.event_status = format!("{event}: no sample");
             return;
         };
-        let pcm = match read_sample(vfs, path, bank, sample) {
+        let pcm = match bank.read(vfs, path, sample) {
             Ok(p) => p,
             Err(e) => {
                 self.event_status = e;
@@ -410,19 +410,4 @@ impl SoundBrowser {
             }
         });
     }
-}
-
-/// A bank's header only (sample data stays in the archive until played).
-fn load_bank(vfs: &Vfs, path: &str) -> Result<Bank, String> {
-    let size = vfs.size(path).ok_or("missing")? as usize;
-    let first = vfs.read_range(path, 0, 0x40).map_err(|e| e.to_string())?;
-    let len = Bank::header_len(&first).map_err(|e| e.to_string())?;
-    let head = vfs.read_range(path, 0, len as u64).map_err(|e| e.to_string())?;
-    Bank::parse_header(&head, size).map_err(|e| e.to_string())
-}
-
-/// Read and decode one sample with a ranged read.
-fn read_sample(vfs: &Vfs, path: &str, bank: &Bank, s: &Sample) -> Result<Vec<i16>, String> {
-    let data = vfs.read_range(path, s.data.start as u64, s.data.len() as u64).map_err(|e| e.to_string())?;
-    bank.decode_data(s, &data).map_err(|e| e.to_string())
 }

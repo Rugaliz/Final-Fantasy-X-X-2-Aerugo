@@ -384,10 +384,10 @@ impl MusicLayer {
         let (path, bank, vfs) = (path.clone(), bank.clone(), vfs.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let sound = vfs
-                .read_range(&path, sample.data.start as u64, sample.data.len() as u64)
+            let sound = bank
+                .read(&vfs, &path, &sample)
+                .map_err(|e| log::error!("music: {name} did not read: {e}"))
                 .ok()
-                .and_then(|data| bank.decode_data(&sample, &data).ok())
                 .map(|pcm| Sound::from_i16(&pcm, sample.channels, sample.rate, looping));
             log::info!(
                 "music: event {index} {name} read ({} Hz, {} channels, {:.1} s, loop {:?}, volume {base})",
@@ -760,20 +760,11 @@ fn load_project(
         .map(|ev| ev.into_iter().map(|e| (e.name, (e.volume, e.looping))).collect())
         .unwrap_or_default();
     let bank_path = format!("{}00.fsb", bank_prefix(path));
-    let bank = load_bank(vfs, &bank_path).map(|b| (bank_path, b));
+    let bank = Bank::open(vfs, &bank_path).ok().map(|b| (bank_path, b));
     if project.is_none() || bank.is_none() {
         log::error!("GAP: the music project {path} or its bank does not load: no music");
     }
     (project.map(|p| p.events).unwrap_or_default(), props, bank)
-}
-
-/// A bank's header (the sample data stays in the archive until an event is read).
-fn load_bank(vfs: &Arc<Vfs>, path: &str) -> Option<Bank> {
-    let size = vfs.size(path)? as usize;
-    let first = vfs.read_range(path, 0, 0x40).ok()?;
-    let len = Bank::header_len(&first).ok()?;
-    let head = vfs.read_range(path, 0, len as u64).ok()?;
-    Bank::parse_header(&head, size).ok()
 }
 
 #[cfg(test)]

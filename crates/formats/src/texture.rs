@@ -14,6 +14,8 @@ pub enum PixelFormat {
     Bc2,
     /// BC3 / DXT5.
     Bc3,
+    /// BC7 (none of the game's: mods may use it).
+    Bc7,
     /// 8-bit RGBA, bytes in R, G, B, A order.
     Rgba8,
     /// 8-bit BGRA, bytes in B, G, R, A order.
@@ -33,6 +35,7 @@ impl PixelFormat {
             "DXT1" => PixelFormat::Bc1,
             "DXT3" => PixelFormat::Bc2,
             "DXT5" => PixelFormat::Bc3,
+            "BC7" => PixelFormat::Bc7,
             "RGBA8" => PixelFormat::Rgba8,
             "ARGB8" => PixelFormat::Bgra8,
             "L8" | "A8" => PixelFormat::R8,
@@ -44,15 +47,32 @@ impl PixelFormat {
         })
     }
 
+    /// The name a cluster has for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            PixelFormat::Bc1 => "DXT1",
+            PixelFormat::Bc2 => "DXT3",
+            PixelFormat::Bc3 => "DXT5",
+            PixelFormat::Bc7 => "BC7",
+            PixelFormat::Rgba8 => "RGBA8",
+            PixelFormat::Bgra8 => "ARGB8",
+            PixelFormat::R8 => "L8",
+            PixelFormat::Rg8 => "LA8",
+            PixelFormat::Rgba16F => "RGBA16F",
+            PixelFormat::Rgba32F => "RGBA32F",
+            PixelFormat::R32F => "R32F",
+        }
+    }
+
     pub fn is_block_compressed(self) -> bool {
-        matches!(self, PixelFormat::Bc1 | PixelFormat::Bc2 | PixelFormat::Bc3)
+        matches!(self, PixelFormat::Bc1 | PixelFormat::Bc2 | PixelFormat::Bc3 | PixelFormat::Bc7)
     }
 
     /// Bytes per 4×4 block (compressed) or per pixel.
     pub fn unit_bytes(self) -> usize {
         match self {
             PixelFormat::Bc1 => 8,
-            PixelFormat::Bc2 | PixelFormat::Bc3 => 16,
+            PixelFormat::Bc2 | PixelFormat::Bc3 | PixelFormat::Bc7 => 16,
             PixelFormat::Rgba8 | PixelFormat::Bgra8 | PixelFormat::R32F => 4,
             PixelFormat::R8 => 1,
             PixelFormat::Rg8 => 2,
@@ -222,7 +242,7 @@ pub fn decode_rgba8(format: PixelFormat, width: u32, height: u32, data: &[u8]) -
                 }
             }
         }
-        PixelFormat::Rgba16F | PixelFormat::Rgba32F | PixelFormat::R32F => return None,
+        PixelFormat::Bc7 | PixelFormat::Rgba16F | PixelFormat::Rgba32F | PixelFormat::R32F => return None,
     }
     Some(out)
 }

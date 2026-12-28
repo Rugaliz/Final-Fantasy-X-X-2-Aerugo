@@ -8,6 +8,7 @@ pub fn tex_format(f: PixelFormat) -> Option<TexFormat> {
         PixelFormat::Bc1 => TexFormat::Bc1,
         PixelFormat::Bc2 => TexFormat::Bc2,
         PixelFormat::Bc3 => TexFormat::Bc3,
+        PixelFormat::Bc7 => TexFormat::Bc7,
         PixelFormat::Rgba8 => TexFormat::Rgba8,
         PixelFormat::Bgra8 => TexFormat::Bgra8,
         PixelFormat::R8 => TexFormat::R8,
