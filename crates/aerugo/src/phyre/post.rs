@@ -1740,17 +1740,21 @@ impl PostChain {
             ops.push(GameOp::Filter {
                 filter: Filter::Occlude,
                 reads: vec![depth, t.normal],
-                dst: between,
+                dst: light,
                 told,
                 area: None,
             });
-            ops.push(GameOp::Filter {
-                filter: Filter::Soften,
-                reads: vec![between, t.normal],
-                dst: light,
-                told: Vec::new(),
-                area: None,
-            });
+            for (from, dst, round) in
+                [(light, between, [1.0, 0.0, 2.0, 0.0]), (between, light, [3.0, 1.0, 1.0, 0.0])]
+            {
+                ops.push(GameOp::Filter {
+                    filter: Filter::Soften,
+                    reads: vec![from, t.normal],
+                    dst,
+                    told: aerugo_gfx::filter::told(&[round]),
+                    area: None,
+                });
+            }
             // (The game's own last step: the picture times the light.)
             self.pass(
                 vfs,

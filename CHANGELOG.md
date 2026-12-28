@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Contact shadows** have soft edges, and the **full ambient occlusion** no longer shows triangles on clothes and skin, nor dotted
+  lines where two pieces of the scenery meet.
+- Weapons held in scenes move as in battle: the Brotherhood's tassels hang instead of standing out stiffly.
+- Lulu puts her doll away after the fight on the Al Bhed's ship.
+
 ## 0.2.0 (2026-12-28)
 
 **New**

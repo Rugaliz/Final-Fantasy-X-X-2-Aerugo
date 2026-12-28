@@ -366,3 +366,52 @@ fn a_beaten_ochu_leaves_the_woods() {
         assert_eq!(again.state.chrs[OCHU].is_none(), beaten, "back in the woods after {result}");
     }
 }
+
+/// A weapon in a hand (0006) is a body like all others: the Brotherhood's tassels are cloth in scenes as in battle. A body
+/// bound anew (0001) lets go of what its worker held: Lulu's doll after the fight on the Al Bhed's ship.
+#[test]
+fn held_weapons_have_their_cloth_and_go_with_the_body() {
+    use aerugo_script::{NativeCall, Stack, Value};
+    const BROTHERHOOD: u16 = 0x4001;
+    let Some(inst) = install_from_env() else {
+        eprintln!("skipped: set {GAME_DIR_ENV} to a game installation to run this test");
+        return;
+    };
+    let mut vfs = Vfs::new();
+    vfs.mount_install(&inst).unwrap();
+    let path = "ffx_ps2/ffx/master/jppc/event/obj/cd/cdsp0200/cdsp0200.ebp";
+    let mut ev = Event::load(&vfs, Game::Ffx, path, Language::English).unwrap();
+    for _ in 0..60 {
+        ev.step(Input::default());
+    }
+    let w = ev.state.actors.iter().position(|a| a.model == Some(1)).expect("Tidus");
+    let call = |ev: &mut Event, native: u16, arguments: &[i32]| {
+        let mut stack = Stack::default();
+        arguments.iter().for_each(|&v| stack.push(Value::Int(v)));
+        let f = ev.natives.get(native).and_then(|n| n.result).expect("the native");
+        let mut call = NativeCall {
+            worker: w,
+            kind: 1,
+            level: 0,
+            scratch: &mut [0; 4],
+            stack: &mut stack,
+            memory: &mut ev.vm.memory,
+            frame: 0,
+            effects: &mut Vec::new(),
+            requests: &[],
+            script: 0,
+            areas: [0; 3],
+            shared: 0,
+        };
+        f(&mut ev.state, &mut call);
+    };
+    call(&mut ev, 0x0006, &[0, i32::from(BROTHERHOOD), 14]);
+    for _ in 0..30 {
+        ev.step(Input::default());
+    }
+    let sword = ev.state.attachments[w][0].as_ref().expect("the sword in the hand");
+    assert!(sword.cloth_draw.as_ref().is_some_and(|c| !c.segments.is_empty()));
+    call(&mut ev, 0x0001, &[1]);
+    assert!(ev.state.attachments[w].iter().all(Option::is_none));
+    assert_eq!(ev.state.actors[w].model, Some(1));
+}

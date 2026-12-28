@@ -24,7 +24,10 @@ layout(push_constant) uniform Scene {
 const float PI = 3.14159265;
 const int DIRECTIONS = 3;
 const int STEPS = 6;
-const int SHADOW_STEPS = 14;
+const int SHADOW_RAYS = 4;
+const int SHADOW_STEPS = 8;
+// How wide the light is, seen from the surface (the tangent of half its angle).
+const float LIGHT_WIDTH = 0.3;
 
 ivec2 size;
 
@@ -44,6 +47,11 @@ vec2 pixel_of(vec3 p) {
     return vec2((ndc.x * 0.5 + 0.5) * float(size.x), (0.5 - ndc.y * 0.5) * float(size.y));
 }
 
+// (Some models have triangles whose stored direction is far from how they lie: there it is how they lie.)
+vec3 agreed(vec3 rough, vec3 n, float trusted) {
+    return normalize(mix(rough, n, trusted * smoothstep(0.7, 0.92, dot(rough, n))));
+}
+
 // The surface's direction. The game writes its normals as they are into numbers from 0 to 1: what is below 0 is lost. The
 // depth around gives a rough one, and with it how the rest of the length 1 is shared by what was lost.
 vec3 surface(ivec2 to, vec2 at, vec3 p, vec3 kept) {
@@ -58,13 +66,19 @@ vec3 surface(ivec2 to, vec2 at, vec3 p, vec3 kept) {
     if (known < 0.0004) {
         return rough;
     }
-    vec3 lost = vec3(kept.x < 0.004 ? min(rough.x, 0.0) : 0.0, kept.y < 0.004 ? min(rough.y, 0.0) : 0.0, kept.z < 0.004 ? min(rough.z, 0.0) : 0.0);
-    float rest = length(lost);
-    float left = sqrt(max(1.0 - known, 0.0));
-    if (rest < 0.02 && left > 0.25) {
-        return rough;
+    // What is lost of the length 1 is the lost part's; where two are lost the depth's direction shares it out. A stored
+    // direction is a little shorter than 1 (made of its corners'), so that a small loss says nothing: there it is the depth's.
+    // (What is seen faces the eye: a direction that hardly does, on a mirrored half or at the outline, gives way to the depth's.)
+    float trusted = smoothstep(0.02, 0.2, kept.z);
+    bvec3 gone = lessThan(kept, vec3(0.004));
+    if (!any(gone)) {
+        return agreed(rough, normalize(kept), trusted);
     }
-    return normalize(kept + lost * (left / max(rest, 0.02)));
+    vec3 seen = max(-rough, vec3(0.0)) * vec3(gone);
+    float left = sqrt(max(1.0 - known, 0.0));
+    vec3 share = max(seen, vec3(0.02) * vec3(gone));
+    vec3 lost = mix(seen, share * (left / length(share)), smoothstep(0.45, 0.75, left));
+    return agreed(rough, normalize(kept - lost), trusted);
 }
 
 float noise(vec2 p) {
@@ -73,6 +87,19 @@ float noise(vec2 p) {
 
 float acos_of(float v) {
     return acos(clamp(v, -1.0, 1.0));
+}
+
+bool in_a_crack(ivec2 to, float z) {
+    float before = z * 0.996 - 0.05;
+    for (int k = 0; k < 4; k++) {
+        ivec2 way = k == 0 ? ivec2(1, 0) : (k == 1 ? ivec2(0, 1) : (k == 2 ? ivec2(1, 1) : ivec2(1, -1)));
+        float a = min(distance_at(to + way), distance_at(to + way * 2));
+        float b = min(distance_at(to - way), distance_at(to - way * 2));
+        if (a < before && b < before) {
+            return true;
+        }
+    }
+    return false;
 }
 
 float open_light(vec2 at, vec3 p, vec3 n, float z) {
@@ -127,7 +154,8 @@ float open_light(vec2 at, vec3 p, vec3 n, float z) {
     return clamp(sum / float(DIRECTIONS), 0.0, 1.0);
 }
 
-// 1 where the way to the light is free.
+// 1 where the way to the light is free. The light is no point: a few ways within a cone about it give a shadow that is firm
+// where things touch and soft further off.
 float lit(vec2 at, vec3 p, vec3 n, float z, bool character) {
     vec4 light = character ? scene.on_characters : scene.on_scenery;
     float facing = dot(n, light.xyz);
@@ -138,31 +166,40 @@ float lit(vec2 at, vec3 p, vec3 n, float z, bool character) {
     // (Off the surface by what a pixel covers there.)
     float grain = z * 2.0 / (scene.lens.y * float(size.y));
     vec3 from = p + n * grain * 1.5;
-    float shade = 0.0;
-    float whole = 0.0;
-    float start = noise(at + vec2(5.0, 43.0));
-    for (int s = 0; s < SHADOW_STEPS; s++) {
-        float share = (float(s) + 0.3 + start * 0.7) / float(SHADOW_STEPS);
-        vec3 q = from + light.xyz * reach * share * share;
-        // (What is near throws the darker shadow, and one that is deep behind an edge a lighter one.)
-        float weight = 1.0 - share * share;
-        whole += weight;
-        if (q.z > -scene.range.x) {
-            break;
+    vec3 side = normalize(cross(light.xyz, abs(light.x) < 0.7 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+    vec3 up = cross(side, light.xyz);
+    float turn = noise(at + vec2(5.0, 43.0));
+    float start = noise(at.yx + vec2(17.0, 3.0));
+    float sum = 0.0;
+    for (int r = 0; r < SHADOW_RAYS; r++) {
+        float phi = (float(r) + turn) * 2.0 * PI / float(SHADOW_RAYS);
+        float wide = LIGHT_WIDTH * sqrt((float(r) + 0.5) / float(SHADOW_RAYS));
+        vec3 way = normalize(light.xyz + (side * cos(phi) + up * sin(phi)) * wide);
+        if (dot(way, n) <= 0.02) {
+            continue;
         }
-        vec2 there = pixel_of(q);
-        ivec2 t = ivec2(floor(there));
-        if (t.x < 0 || t.y < 0 || t.x >= size.x || t.y >= size.y) {
-            break;
+        float shade = 0.0;
+        for (int s = 0; s < SHADOW_STEPS; s++) {
+            float share = (float(s) + 0.3 + fract(start + float(r) * 0.618) * 0.7) / float(SHADOW_STEPS);
+            vec3 q = from + way * reach * share * share;
+            if (q.z > -scene.range.x) {
+                break;
+            }
+            ivec2 t = ivec2(floor(pixel_of(q)));
+            if (t.x < 0 || t.y < 0 || t.x >= size.x || t.y >= size.y) {
+                break;
+            }
+            float behind = -q.z - distance_at(t);
+            float who = texelFetch(sampler2D(normal_texture, any_sampler), t, 0).a;
+            if (who > 0.25 && who < 0.55) {
+                // (What is near throws the darker shadow, and one that is deep behind an edge a lighter one.)
+                float hit = smoothstep(grain, grain * 3.0, behind) * (1.0 - smoothstep(0.2, 0.45, behind / reach));
+                shade = max(shade, hit * (1.0 - share * share));
+            }
         }
-        float behind = -q.z - distance_at(t);
-        float who = texelFetch(sampler2D(normal_texture, any_sampler), t, 0).a;
-        bool counts = who > 0.25 && who < 0.55;
-        if (counts && behind > grain && behind < reach * 0.45) {
-            shade += weight * (1.0 - smoothstep(0.2, 0.45, behind / reach));
-        }
+        sum += shade;
     }
-    return 1.0 - min(1.6 * shade / max(whole, 0.001), 1.0) * light.w * smoothstep(0.02, 0.25, facing);
+    return 1.0 - sum / float(SHADOW_RAYS) * light.w * smoothstep(0.02, 0.4, facing);
 }
 
 void main() {
@@ -175,28 +212,31 @@ void main() {
     vec2 at = vec2(to) + 0.5;
     float z = distance_at(to);
     if (scene.reach.w > 0.5) {
-        imageStore(to_image, to, vec4(scene.reach.w > 1.5 ? fract(z / 25.0) * 0.8 + 0.1 : mark.g, z, 0.0, 1.0));
+        imageStore(to_image, to, vec4(scene.reach.w > 1.5 ? fract(z / 25.0) * 0.8 + 0.1 : mark.g, z, 1.0, 1.0));
         return;
     }
     if (scene.reach.w < 0.0) {
         vec3 shown = surface(to, at, point(at, z), mark.rgb) * 0.5 + 0.5;
-        imageStore(to_image, to, vec4(scene.reach.w < -2.5 ? shown.z : (scene.reach.w < -1.5 ? shown.y : shown.x), z, 0.0, 1.0));
+        imageStore(to_image, to, vec4(scene.reach.w < -2.5 ? shown.z : (scene.reach.w < -1.5 ? shown.y : shown.x), z, 1.0, 1.0));
         return;
     }
     float fade = clamp((scene.range.w - z) / max(scene.range.w - scene.range.z, 0.01), 0.0, 1.0);
-    float light = 1.0;
+    float open = 1.0;
+    float way = 1.0;
     if (mark.a > 0.25 && fade > 0.0) {
         vec3 p = point(at, z);
         vec3 n = surface(to, at, p, mark.rgb);
         // (A normal turned away from the eye, at a silhouette, is turned back to its edge.)
         vec3 v = normalize(-p);
         n = normalize(n + v * max(0.02 - dot(n, v), 0.0));
-        float open = 1.0;
-        if (scene.reach.y > 0.0) {
+        // (What is seen through a crack of a point or two between two pieces of the scenery takes no shade: it would be a
+        // dotted line.)
+        if (scene.reach.y > 0.0 && !(mark.a >= 0.55 && in_a_crack(to, z))) {
             // (Less on the scenery: its shade is painted already.)
             open = mix(1.0, open_light(at, p, n, z), scene.reach.y * (mark.a < 0.55 ? 1.0 : 0.45));
         }
-        light = mix(1.0, open * lit(at, p, n, z, mark.a < 0.55), fade);
+        open = mix(1.0, open, fade);
+        way = mix(1.0, lit(at, p, n, z, mark.a < 0.55), fade);
     }
-    imageStore(to_image, to, vec4(light, z, 0.0, 1.0));
+    imageStore(to_image, to, vec4(open, z, way, 1.0));
 }
