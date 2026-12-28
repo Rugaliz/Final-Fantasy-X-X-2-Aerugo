@@ -13,8 +13,8 @@ from your own copy of the Steam release and plays it with a new Vulkan renderer,
   Cloisters of Trials, the Monster Arena.
 - **Your saves:** Aerugo uses the original game's save folder, so you can go on from your saves, and back again in the
   original.
-- **A smoother, sharper picture:** motion at your display's rate, any resolution and wide screens, sharper textures,
-  anti-aliasing, and a 3D resolution that follows what your graphics card can do.
+- **A smoother, sharper picture:** motion at your display's rate (also with FreeSync and G-Sync), any resolution and
+  wide screens, sharper textures, anti-aliasing, and a 3D resolution that follows what your graphics card can do.
 - **English or Japanese voices,** the arranged or the original music, texts in English, French, German, Italian and Spanish.
 - **Keyboard and gamepads,** with their own button pictures.
 - **Mods:** textures, models, animations, sounds, movies and the game's balance, from folders or zip files. See the
@@ -59,7 +59,8 @@ Both games write the same autosave.
 ## Something wrong?
 
 Please open an [issue](https://github.com/Rugaliz/Final-Fantasy-X-X-2-Aerugo/issues) and say where in the game it was and what
-differed from the original. A save file from just before helps most.
+differed from the original. A save file from just before helps most; on
+Windows also `log.txt` from `%APPDATA%\ffx_x-2_aerugo`.
 
 ## More
 

@@ -194,6 +194,8 @@ pub struct Renderer {
     /// How the driver is asked whether a picture was shown; the number of the last one handed in, and of the last before
     /// this swapchain.
     present_wait: Option<ash::khr::present_wait::Device>,
+    /// How often in a row the driver has not told that a picture was shown.
+    untold: u32,
     presented: u64,
     first_presented: u64,
     needs_recreate: bool,
@@ -310,6 +312,7 @@ impl Renderer {
             wanted_mode: present_mode,
             needs_recreate: false,
             present_wait,
+            untold: 0,
             presented: 0,
             first_presented: 0,
             ctx,
@@ -555,14 +558,21 @@ impl Renderer {
 
     /// With v-sync, wait until the picture before the last one handed in is on the screen: at most one waits its turn, so
     /// what is drawn next answers the buttons as they are now. (Not where the driver cannot tell.)
-    pub fn wait_shown(&self) {
+    pub fn wait_shown(&mut self) {
         let (Some(wait), Some(sc)) = (&self.present_wait, &self.swapchain) else { return };
         let queued = matches!(sc.present_mode, PresentMode::Fifo | PresentMode::FifoRelaxed);
-        if queued && self.presented > self.first_presented + 1 {
-            // SAFETY: the picture of that number was handed to this swapchain. (A window out of sight may show none:
-            // not waited for long.)
-            unsafe { wait.wait_for_present(sc.handle, self.presented - 1, 50_000_000) }.ok();
+        if !queued || self.presented <= self.first_presented + 1 {
+            return;
         }
+        // (A driver that says it tells and does not, or a window out of sight: no longer waited for, until an older picture,
+        // which must be on the screen by now, is told of.)
+        let (picture, long) = match self.untold {
+            0..3 => (self.presented - 1, 50_000_000),
+            _ => (self.presented.saturating_sub(4).max(self.first_presented + 1), 0),
+        };
+        // SAFETY: the picture of that number was handed to this swapchain.
+        let told = unsafe { wait.wait_for_present(sc.handle, picture, long) }.is_ok();
+        self.untold = if told { 0 } else { self.untold.saturating_add(1) };
     }
 
     /// The post-processing settings: HDAO level (0 off, 1–3), the unsharp mask, and the brightness offset

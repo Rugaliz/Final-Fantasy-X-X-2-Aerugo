@@ -1,6 +1,7 @@
 //! Platform layer: SDL3 window and events, gamepads, user directories, frame pacing.
 
 mod folders;
+pub mod terminal;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -99,6 +100,12 @@ impl Platform {
     pub fn window_room(&self) -> Option<(u32, u32)> {
         let r = self.window.get_display().ok()?.get_usable_bounds().ok()?;
         Some((r.width(), r.height()))
+    }
+
+    /// How often the window's display shows a picture, in a second (none when it cannot be told).
+    pub fn refresh_rate(&self) -> Option<f32> {
+        let mode = self.window.get_display().ok()?.get_mode().ok()?;
+        (mode.refresh_rate > 0.0).then_some(mode.refresh_rate)
     }
 
     /// The full screen modes of the window's display (width, height), as the system lists them.

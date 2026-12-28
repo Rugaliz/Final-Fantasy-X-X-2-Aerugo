@@ -14,6 +14,7 @@ pub enum Id {
     FullScreen,
     Sync,
     FrameLimit,
+    VariableRate,
     KeepWide,
     RenderScale,
     Upscale,
@@ -68,8 +69,8 @@ impl Section {
 
 use Id::*;
 
-const DISPLAY: [Id; 8] =
-    [WindowSize, FullScreen, Sync, FrameLimit, KeepWide, RenderScale, Upscale, Brightness];
+const DISPLAY: [Id; 9] =
+    [WindowSize, FullScreen, Sync, FrameLimit, VariableRate, KeepWide, RenderScale, Upscale, Brightness];
 const PICTURE: [Id; 13] = [
     Id::Preset,
     TextureQuality,
@@ -232,6 +233,7 @@ impl Id {
                 "Frame rate limit",
                 ["Limite d'images/s", "Límite de fotogramas", "Bildratenlimit", "Limite di fotogrammi"],
             ),
+            VariableRate => same("FreeSync / G-Sync"),
             KeepWide => ours(
                 "Keep the picture 16:9",
                 [
@@ -335,6 +337,15 @@ impl Id {
                     "Máximo de imágenes por segundo. La velocidad del juego no cambia.",
                     "Höchstzahl der Bilder pro Sekunde. Die Spielgeschwindigkeit bleibt gleich.",
                     "Numero massimo di immagini al secondo. La velocità del gioco non cambia.",
+                ],
+            ),
+            VariableRate => ours(
+                "For displays that wait for the game: draws just below their rate. Use it with vertical sync on.",
+                [
+                    "Pour les écrans qui attendent le jeu : juste sous leur fréquence. Avec la synchro verticale.",
+                    "Para pantallas que esperan al juego: justo por debajo de su frecuencia. Con sincronización vertical.",
+                    "Für Bildschirme, die auf das Spiel warten: knapp unter ihrer Bildrate. Mit vertikaler Synchronisation.",
+                    "Per schermi che attendono il gioco: appena sotto la loro frequenza. Con il sincronismo verticale.",
                 ],
             ),
             KeepWide => ours(
@@ -496,8 +507,8 @@ impl Id {
             vec![line("Low", l), line("Medium", m), line("High", h)]
         };
         Kind::Choice(match self {
-            KeepWide | Upscale | Sharpen | Glow | MotionBlur | SmoothMotion | DeepColour | Mute
-            | SkipIntro | Vibration | SwapConfirm => return Kind::Switch,
+            VariableRate | KeepWide | Upscale | Sharpen | Glow | MotionBlur | SmoothMotion | DeepColour
+            | Mute | SkipIntro | Vibration | SwapConfirm => return Kind::Switch,
             Brightness | Master | Music | Effects | Voices => return Kind::Bar,
             WindowSize => sizes(s, facts).iter().map(|(w, h)| same(format!("{w}x{h}"))).collect(),
             FullScreen => vec![line("Window", 0x235), line("Full screen", 0x236)],
@@ -575,6 +586,7 @@ impl Id {
                 all.iter().position(|&m| m == own).unwrap_or(all.len() - 1) as i32
             }
             FrameLimit => exact(&with_own(&FRAME_LIMITS, g.frame_limit), g.frame_limit),
+            VariableRate => i32::from(g.variable_rate),
             KeepWide => i32::from(g.wide_bars),
             RenderScale if g.auto_scale => 0,
             RenderScale => 1 + exact(&with_own(&RENDER_SCALES, g.render_scale), g.render_scale),
@@ -642,6 +654,7 @@ impl Id {
             FrameLimit => {
                 s.graphics.frame_limit = step(&with_own(&FRAME_LIMITS, offered.graphics.frame_limit));
             }
+            VariableRate => s.graphics.variable_rate = on,
             KeepWide => s.graphics.wide_bars = on,
             RenderScale => {
                 s.graphics.auto_scale = at == 0;

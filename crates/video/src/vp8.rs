@@ -1,5 +1,5 @@
-//! VP8 decoding (the `vp8-decoder` crate, part of the program: nothing has to be installed). Its pictures are the same as
-//! libvpx's, byte for byte, in every movie of both games.
+//! VP8 decoding (the `vp8-decoder` crate, part of the program: nothing has to be installed). Its pictures are the
+//! same as libvpx's, byte for byte (compared on nineteen of the games' movies).
 
 use vp8_decoder::{DecodeError, Decoder};
 

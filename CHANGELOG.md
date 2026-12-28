@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-28)
 
 - **Mods:** textures (PNG, DDS), models and animations (glTF), sounds and music (WAV, OGG), movies, and the game's balance as
   spreadsheets, from folders or zip files. Mods made for the original's External File Loader work too. See
@@ -10,8 +10,16 @@
 - **Saves are shared with the original game:** Aerugo uses its save folder (also Steam's on Linux), after making a copy of what is
   in it. The launcher brings earlier Aerugo saves over, without writing over any.
 - **Sharp upscaling**, off by default: with a 3D resolution below 100% the picture is enlarged with its edges kept.
+- **FreeSync / G-Sync**, a setting for displays with a variable rate: keeps the game just below the display's rate, where such
+  displays work best.
+- **Movies on Windows:** 0.1.0 needed a video library (libvpx) that Windows does not have, so no movie played there. The
+  decoder is now part of the program, on Linux too, and works ahead on a thread of its own.
+- **Windows:** no console window opens beside the game any more. What it said is in `log.txt` in Aerugo's settings folder
+  (`%APPDATA%\ffx_x-2_aerugo`), and a failed start says why in a window.
 - The title screen has its band of fire and water.
 - Fixed: leaving the load screen on the title led to an empty map with the menu.
+- Fixed: v-sync could hold the game at 15 to 20 pictures a second with a driver that does not tell when a picture was shown.
+- Every library in the program is under a permissive licence (one under the MPL is gone).
 
 ## 0.1.0 (2026-12-28)
 

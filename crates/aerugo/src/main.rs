@@ -1,5 +1,8 @@
 //! Aerugo: a source port of Final Fantasy X and X-2. Needs the player's own copy of the HD Remaster.
 
+// (No console window beside the game on Windows; see aerugo_platform::terminal.)
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod assets;
 mod auto_scale;
@@ -36,20 +39,31 @@ use crate::launcher::{choose_install, entry_status};
 use crate::settings::{SETTINGS_FILE, Settings};
 
 fn main() -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let seen = aerugo_platform::terminal::attach();
     let cli = Cli::parse();
+    aerugo_platform::set_portable(cli.portable);
+    let mut log = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    if !seen {
+        // (Started from the desktop: the log of the last run is kept in the settings' folder.)
+        if let Ok(file) = std::fs::File::create(aerugo_platform::user_dir().join("log.txt")) {
+            log.target(env_logger::Target::Pipe(Box::new(file)));
+        }
+    }
+    log.init();
     match run(cli) {
         Ok(code) => code,
         Err(e) => {
             log::error!("{e:#}");
             eprintln!("aerugo: {e:#}");
+            if !seen {
+                aerugo_platform::terminal::show_error("Aerugo", &format!("{e:#}"));
+            }
             ExitCode::FAILURE
         }
     }
 }
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    aerugo_platform::set_portable(cli.portable);
     let user_dir = aerugo_platform::user_dir();
     let settings_path = user_dir.join(SETTINGS_FILE);
     let first_start = !settings_path.exists();

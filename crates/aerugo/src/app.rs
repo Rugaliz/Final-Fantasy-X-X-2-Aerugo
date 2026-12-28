@@ -25,6 +25,12 @@ use crate::viewer::{Viewer, ViewerAction};
 /// The launcher's pictures a second at most.
 const LAUNCHER_RATE: u32 = 60;
 
+/// The rate that keeps a display of this one within its variable range: each picture has a 3600th of a second to spare, the
+/// usual margin (60: 59, 144: 138, 165: 157, 240: 224).
+fn below(rate: f32) -> u32 {
+    (rate - rate * rate / 3600.0).max(1.0) as u32
+}
+
 /// Start-up choices resolved from the command line and settings.
 #[derive(Debug, Clone)]
 pub struct StartOptions {
@@ -293,7 +299,7 @@ impl App {
     pub fn run(&mut self) -> Result<()> {
         while !self.quit {
             // (The launcher stands still nearly always: no card needs to draw it hundreds of times a second.)
-            let own = self.applied.graphics.frame_limit;
+            let own = self.picture_limit();
             let limit = match self.ui.screen {
                 Screen::Launcher if own == 0 || own > LAUNCHER_RATE => LAUNCHER_RATE,
                 _ => own,
@@ -399,6 +405,20 @@ impl App {
         Ok(())
     }
 
+    /// The most pictures a second (0: as many as there are): the player's limit, and with a variable display rate one just
+    /// below the display's. (At that rate itself the display would only wait as any other, with every picture a little later.)
+    fn picture_limit(&self) -> u32 {
+        let own = self.applied.graphics.frame_limit;
+        if !self.applied.graphics.variable_rate {
+            return own;
+        }
+        match self.platform.refresh_rate() {
+            Some(rate) if own == 0 => below(rate),
+            Some(rate) => own.min(below(rate)),
+            None => own,
+        }
+    }
+
     /// The automatic 3D resolution looks at the card's time for the last picture.
     fn follow_card(&mut self, elapsed: Duration) {
         let Some(ms) = self.renderer.take_card_ms() else { return };
@@ -406,7 +426,7 @@ impl App {
             return;
         }
         // (60, or the player's own limit when that is lower.)
-        let limit = self.applied.graphics.frame_limit;
+        let limit = self.picture_limit();
         let rate = if limit > 0 { limit.min(60) } else { 60 };
         let before = self.auto_scale.scale();
         self.auto_scale.picture(ms, elapsed.as_secs_f32(), rate as f32);
@@ -1069,6 +1089,11 @@ mod tests {
         assert_eq!(saved.ui.scale, 1.5);
         current.graphics.frame_limit = 240;
         assert_eq!(without_untouched_overrides(&current, &launch, &file).graphics.frame_limit, 240);
+    }
+
+    #[test]
+    fn a_variable_display_gets_a_little_less_than_its_rate() {
+        assert_eq!([60.0, 144.0, 165.0, 240.0].map(super::below), [59, 138, 157, 224]);
     }
 
     #[test]

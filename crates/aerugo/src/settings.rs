@@ -42,6 +42,9 @@ pub struct GraphicsSettings {
     pub present_mode: String,
     /// Frame rate cap in Hz; 0 = uncapped.
     pub frame_limit: u32,
+    /// For displays with a variable rate (FreeSync, G-Sync): no more pictures than just below the display's own rate, so that
+    /// each is shown the moment it is ready.
+    pub variable_rate: bool,
     /// Prefer the GPU whose name contains this text; empty = automatic.
     pub gpu: String,
     pub validation: bool,
@@ -208,6 +211,7 @@ impl Default for GraphicsSettings {
         Self {
             present_mode: "fifo".into(),
             frame_limit: 0,
+            variable_rate: false,
             gpu: String::new(),
             validation: false,
             msaa: 8,
