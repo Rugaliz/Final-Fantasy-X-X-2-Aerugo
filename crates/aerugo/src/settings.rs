@@ -78,6 +78,8 @@ pub struct GraphicsSettings {
     pub upscale: bool,
     /// Characters throw a shadow where they touch things (Aerugo's own).
     pub contact_shadows: bool,
+    /// The scene mirrored in its water (Aerugo's own).
+    pub reflections: bool,
     pub auto_scale: bool,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
@@ -316,6 +318,7 @@ impl Default for GraphicsSettings {
             render_scale: 100,
             upscale: false,
             contact_shadows: false,
+            reflections: false,
             auto_scale: false,
             wide_bars: false,
             texture_quality: 0,
@@ -397,6 +400,7 @@ impl GraphicsSettings {
             render_scale: self.render_scale.clamp(50, 200),
             upscale: self.upscale,
             contact_shadows: self.contact_shadows,
+            reflections: self.reflections,
             wide_bars: self.wide_bars,
         }
     }

@@ -142,6 +142,8 @@ pub struct PictureSettings {
     pub upscale: bool,
     /// Characters throw a shadow where they touch things.
     pub contact_shadows: bool,
+    /// The scene mirrored in its water.
+    pub reflections: bool,
     /// The whole picture kept 16:9 in windows of another shape.
     pub wide_bars: bool,
 }
@@ -161,6 +163,7 @@ impl Default for PictureSettings {
             render_scale: 100,
             upscale: false,
             contact_shadows: false,
+            reflections: false,
             wide_bars: false,
         }
     }

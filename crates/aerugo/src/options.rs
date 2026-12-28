@@ -28,6 +28,7 @@ pub enum Id {
     EdgeFilter,
     Occlusion,
     ContactShadows,
+    Reflections,
     Sharpen,
     Glow,
     MotionBlur,
@@ -78,7 +79,7 @@ use Id::*;
 
 const DISPLAY: [Id; 9] =
     [WindowSize, FullScreen, Sync, FrameLimit, VariableRate, KeepWide, RenderScale, Upscale, Brightness];
-const PICTURE: [Id; 14] = [
+const PICTURE: [Id; 15] = [
     Id::Preset,
     TextureQuality,
     TextureEnlarge,
@@ -88,6 +89,7 @@ const PICTURE: [Id; 14] = [
     EdgeFilter,
     Occlusion,
     ContactShadows,
+    Reflections,
     Sharpen,
     Glow,
     MotionBlur,
@@ -292,6 +294,10 @@ impl Id {
                 "Contact shadows",
                 ["Ombres de contact", "Sombras de contacto", "Kontaktschatten", "Ombre di contatto"],
             ),
+            Reflections => ours(
+                "Water reflections",
+                ["Reflets dans l'eau", "Reflejos en el agua", "Wasserspiegelungen", "Riflessi nell'acqua"],
+            ),
             Sharpen => line("Sharpen (unsharp mask)", 0x260),
             Glow => ours("Glow", ["Halo lumineux", "Resplandor", "Leuchteffekt", "Bagliore"]),
             MotionBlur => ours(
@@ -469,6 +475,15 @@ impl Id {
                     "I personaggi proiettano un'ombra sottile su di sé e sul terreno.",
                 ],
             ),
+            Reflections => ours(
+                "Lakes and rivers mirror what stands at them, as far as it is on the screen.",
+                [
+                    "Lacs et rivières reflètent ce qui les entoure, tant que c'est à l'écran.",
+                    "Lagos y ríos reflejan lo que los rodea, mientras esté en pantalla.",
+                    "Seen und Flüsse spiegeln, was an ihnen steht, soweit es im Bild ist.",
+                    "Laghi e fiumi riflettono ciò che li circonda, finché è sullo schermo.",
+                ],
+            ),
             Sharpen => line("The remaster's sharpening of the finished picture.", 0x261),
             Glow => ours(
                 "Bright places shine over their edges, as the game draws them.",
@@ -628,8 +643,9 @@ impl Id {
             vec![line("Low", l), line("Medium", m), line("High", h)]
         };
         Kind::Choice(match self {
-            VariableRate | KeepWide | ContactShadows | Upscale | Sharpen | Glow | MotionBlur
-            | SmoothMotion | DeepColour | Mute | MuteAway | Night | SkipIntro | Vibration | SwapConfirm => {
+            VariableRate | KeepWide | ContactShadows | Reflections | Upscale | Sharpen | Glow
+            | MotionBlur | SmoothMotion | DeepColour | Mute | MuteAway | Night | SkipIntro | Vibration
+            | SwapConfirm => {
                 return Kind::Switch;
             }
             Brightness | Master | Music | Effects | Voices => return Kind::Bar,
@@ -761,6 +777,7 @@ impl Id {
             }
             Occlusion => g.hdao.min(4) as i32,
             ContactShadows => i32::from(g.contact_shadows),
+            Reflections => i32::from(g.reflections),
             Upscale => i32::from(g.upscale),
             Sharpen => i32::from(g.sharpen),
             Glow => i32::from(g.glow),
@@ -838,6 +855,7 @@ impl Id {
             }
             Occlusion => s.graphics.hdao = at.min(4) as u32,
             ContactShadows => s.graphics.contact_shadows = on,
+            Reflections => s.graphics.reflections = on,
             Upscale => s.graphics.upscale = on,
             Sharpen => s.graphics.sharpen = on,
             Glow => s.graphics.glow = on,

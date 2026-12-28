@@ -367,13 +367,12 @@ pub enum GameOp {
         between: TargetHandle,
         dst: TargetHandle,
     },
-    /// How much light reaches each point, from the scene's depth and normals (the others are half floats).
-    Occlude {
-        depth: TargetHandle,
-        normal: TargetHandle,
-        between: TargetHandle,
+    /// One of Aerugo's own steps ([`crate::filter`]) from some targets into one of half floats, with what it is told.
+    Filter {
+        filter: crate::filter::Filter,
+        reads: Vec<TargetHandle>,
         dst: TargetHandle,
-        scene: Box<crate::occlude::OccludeScene>,
+        told: Vec<u8>,
     },
     /// What the operations after it are called in the card's times (`AERUGO_FRAME_LOG`; nothing otherwise).
     Mark(&'static str),
@@ -710,7 +709,7 @@ pub(crate) struct GameState {
     zero: Option<Buffer>,
     /// Made when a frame first asks for it.
     upscaler: Option<crate::upscale::Upscaler>,
-    occluder: Option<crate::occlude::Occluder>,
+    filters: Option<crate::filter::Filters>,
     uniform_align: u64,
     depth_fallback: bool,
     skipped: std::collections::HashSet<ProgramHandle>,
@@ -871,8 +870,9 @@ impl GameState {
                     used.extend(of(dst));
                 }
                 GameOp::Upscale { src, between, dst } => used.extend([src.0, between.0, dst.0]),
-                GameOp::Occlude { depth, normal, between, dst, .. } => {
-                    used.extend([depth.0, normal.0, between.0, dst.0]);
+                GameOp::Filter { reads, dst, .. } => {
+                    used.extend(reads.iter().map(|r| r.0));
+                    used.push(dst.0);
                 }
                 GameOp::Draw(d) => used.extend(d.images.iter().filter_map(|i| match i.2 {
                     ImageRef::Target(t) => Some(t.0),
@@ -1549,29 +1549,26 @@ impl GameState {
                         }
                     }
                 }
-                GameOp::Occlude { depth, normal, between, dst, scene } => {
+                GameOp::Filter { filter, reads, dst, told } => {
                     end(&mut rendering);
-                    use crate::occlude::{Occluder, Pass};
-                    if self.occluder.is_none() {
-                        self.occluder = Some(Occluder::new(ctx)?);
+                    if self.filters.is_none() {
+                        self.filters = Some(crate::filter::Filters::new(ctx)?);
                     }
-                    for (from, to, pass) in
-                        [(*depth, *between, Pass::Occlude), (*between, *dst, Pass::Soften)]
-                    {
-                        let view = |h: TargetHandle| self.targets.get(&h.0).map(|i| i.sample_view);
-                        let target = |h: TargetHandle| self.target_of(TargetRef::Target(h), out);
-                        let (Some(f), Some(n), Some(t)) = (target(from), target(*normal), target(to)) else {
-                            continue;
-                        };
-                        let (Some(fv), Some(nv), Some(tv)) = (view(from), view(*normal), view(to)) else {
-                            continue;
-                        };
+                    let view = |h: &TargetHandle| self.targets.get(&h.0).map(|i| i.sample_view);
+                    let target = |h: &TargetHandle| self.target_of(TargetRef::Target(*h), out);
+                    let views: Option<Vec<_>> = reads.iter().map(view).collect();
+                    let from: Option<Vec<_>> = reads.iter().map(target).collect();
+                    let (Some(views), Some(from), Some(to_view), Some(to)) =
+                        (views, from, view(dst), target(dst))
+                    else {
+                        continue;
+                    };
+                    for f in from {
                         self.transition(ctx, cmd, f.0, f.2, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-                        self.transition(ctx, cmd, n.0, n.2, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-                        self.transition(ctx, cmd, t.0, t.2, vk::ImageLayout::GENERAL);
-                        if let Some(o) = &self.occluder {
-                            o.record(ctx, cmd, self.frames[frame].pool, pass, scene, (fv, nv, tv), t.3)?;
-                        }
+                    }
+                    self.transition(ctx, cmd, to.0, to.2, vk::ImageLayout::GENERAL);
+                    if let Some(f) = &self.filters {
+                        f.record(ctx, cmd, self.frames[frame].pool, *filter, told, &views, to_view, to.3)?;
                     }
                 }
                 GameOp::Draw(draw) => {
@@ -1989,7 +1986,7 @@ impl GameState {
             // SAFETY: the device is idle.
             unsafe { u.destroy(ctx) };
         }
-        if let Some(mut o) = self.occluder.take() {
+        if let Some(mut o) = self.filters.take() {
             // SAFETY: the device is idle.
             unsafe { o.destroy(ctx) };
         }

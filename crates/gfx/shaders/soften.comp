@@ -3,8 +3,8 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform texture2D from_texture;
 layout(set = 0, binding = 1) uniform texture2D normal_texture;
-layout(set = 0, binding = 2) uniform sampler any_sampler;
-layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D to_image;
+layout(set = 0, binding = 6) uniform sampler any_sampler;
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D to_image;
 
 void main() {
     ivec2 size = textureSize(sampler2D(from_texture, any_sampler), 0);

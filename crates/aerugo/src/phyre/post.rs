@@ -68,6 +68,8 @@ pub struct PostSettings {
     pub contact_shadows: bool,
     /// The direction towards the characters' strongest light (the scene's space), and the fog's depths.
     pub main_light: Option<[f32; 3]>,
+    /// The scene mirrored in its water.
+    pub reflections: bool,
     /// The map's glow (upper and lower threshold, gain, spread), if it has one.
     pub glow: Option<[f32; 4]>,
     pub unsharp: bool,
@@ -226,6 +228,8 @@ pub struct PostChain {
     upscaled: Option<((u32, u32), [TargetHandle; 2])>,
     /// Aerugo's own occlusion's targets and their size.
     occluded: Option<((u32, u32), [TargetHandle; 2])>,
+    /// The water's surface: its depth as drawn, with one value a point, and the picture with what it mirrors.
+    surface: Option<((u32, u32, u32), [TargetHandle; 3])>,
 }
 
 /// How far Aerugo's own occlusion and its contact shadows reach (the scene's units; a character is about 17 high), and how
@@ -236,8 +240,19 @@ const CONTACT_REACH: f32 = 3.0;
 const CONTACT_ON_CHARACTERS: f32 = 0.35;
 const CONTACT_ON_SCENERY: f32 = 0.6;
 
+/// How far away what is mirrored in water may be from the place that mirrors it (the scene's units).
+const REFLECTED_REACH: f32 = 400.0;
+
+/// A draw again, that writes its depth.
+fn with_depth(op: &GameOp) -> Option<GameOp> {
+    let GameOp::Draw(d) = op else { return None };
+    let mut d = d.clone();
+    d.state.depth.write = true;
+    Some(GameOp::Draw(d))
+}
+
 /// What the occlusion's shader is told of a scene.
-fn occlusion_scene(scene: &SceneConstants, s: &PostSettings) -> aerugo_gfx::occlude::OccludeScene {
+fn occlusion_scene(scene: &SceneConstants, s: &PostSettings) -> Vec<u8> {
     let p = scene.projection;
     let seen = |d: [f32; 3], dark: f32| {
         let d = scene.view.transform_vector3(glam::Vec3::from(d)).normalize_or_zero();
@@ -248,18 +263,19 @@ fn occlusion_scene(scene: &SceneConstants, s: &PostSettings) -> aerugo_gfx::occl
     let (near, far) = if fog { (scene.fog_near, scene.fog_far) } else { (2000.0, 4000.0) };
     let contact = |dark: f32| if s.contact_shadows { dark } else { 0.0 };
     let main = s.main_light.map_or([0.0; 4], |l| seen(l, contact(CONTACT_ON_CHARACTERS)));
-    aerugo_gfx::occlude::OccludeScene {
-        lens: [p.x_axis.x, p.y_axis.y, p.z_axis.x, p.z_axis.y],
-        range: [scene.near, scene.far, near.max(0.0), far],
-        on_characters: main,
-        on_scenery: seen([0.0, 1.0, 0.0], contact(CONTACT_ON_SCENERY)),
-        reach: [
+    // (In the order of `occlude.comp`.)
+    aerugo_gfx::filter::told(&[
+        [p.x_axis.x, p.y_axis.y, p.z_axis.x, p.z_axis.y],
+        [scene.near, scene.far, near.max(0.0), far],
+        main,
+        seen([0.0, 1.0, 0.0], contact(CONTACT_ON_SCENERY)),
+        [
             OWN_REACH,
             if s.own_occlusion { OWN_STRENGTH } else { 0.0 },
             CONTACT_REACH,
             std::env::var("AERUGO_SHOW_NORMALS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
         ],
-    }
+    ])
 }
 
 /// Vertex data as the frame's own bytes.
@@ -333,7 +349,34 @@ impl PostChain {
         Some(t)
     }
 
+    fn surface_targets(
+        &mut self,
+        renderer: &mut Renderer,
+        (width, height): (u32, u32),
+        msaa: u32,
+    ) -> Option<[TargetHandle; 3]> {
+        if let Some((size, t)) = self.surface {
+            if size == (width, height, msaa) {
+                return Some(t);
+            }
+            t.into_iter().for_each(|h| renderer.destroy_target(h));
+            self.surface = None;
+        }
+        let mut make = |dxgi_format, samples| {
+            renderer
+                .create_target(&TargetDesc { width, height, dxgi_format, samples })
+                .map_err(|e| log::warn!("water surface target: {e:#}"))
+                .ok()
+        };
+        let t = [make(44, msaa)?, make(41, 1)?, make(10, 1)?];
+        self.surface = Some(((width, height, msaa), t));
+        Some(t)
+    }
+
     fn drop_targets(&mut self, renderer: &mut Renderer) {
+        if let Some((_, t)) = self.surface.take() {
+            t.into_iter().for_each(|h| renderer.destroy_target(h));
+        }
         for (_, t) in [self.upscaled.take(), self.occluded.take()].into_iter().flatten() {
             t.into_iter().for_each(|h| renderer.destroy_target(h));
         }
@@ -505,6 +548,46 @@ impl PostChain {
             vfs, renderer, programs, game, effect, pass, material, textures, target, depth, rect, shape,
             scene, anisotropy, ops,
         );
+    }
+
+    /// A depth with one value a point: the multisampled one through the game's own pass into `to`, or itself.
+    #[allow(clippy::too_many_arguments)]
+    fn plain_depth(
+        &mut self,
+        vfs: &Vfs,
+        renderer: &mut Renderer,
+        programs: &mut Programs,
+        game: Game,
+        from: TargetHandle,
+        to: TargetHandle,
+        msaa: u32,
+        full: (u32, u32),
+        scene: &SceneConstants,
+        an: f32,
+        ops: &mut Vec<GameOp>,
+    ) -> TargetHandle {
+        if msaa <= 1 {
+            return from;
+        }
+        self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
+        self.pass(
+            vfs,
+            renderer,
+            programs,
+            game,
+            "copybuffer",
+            &format!("ResolveDepthBuffer{msaa}"),
+            "copy",
+            &[(&format!("DepthBuffer{msaa}"), ImageRef::Target(from))],
+            TargetRef::Target(to),
+            None,
+            full,
+            Shape::Triangle,
+            scene,
+            an,
+            ops,
+        );
+        to
     }
 
     /// The screen fades (697490, screenfade.fx) into `target` (alpha 0 draws nothing): ScreenFadeColor and the
@@ -1544,31 +1627,22 @@ impl PostChain {
             && let Some([between, light]) = self.occlusion_targets(renderer, full)
         {
             ops.push(GameOp::Mark("own occlusion"));
-            // (Without multisampling the scene's depth is read as it is.)
-            let mut depth = depth_ms;
-            if msaa > 1 {
-                self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
-                self.pass(
-                    vfs,
-                    renderer,
-                    programs,
-                    game,
-                    "copybuffer",
-                    &format!("ResolveDepthBuffer{msaa}"),
-                    "copy",
-                    &[(&format!("DepthBuffer{msaa}"), tex(depth_ms))],
-                    TargetRef::Target(t.depth),
-                    None,
-                    full,
-                    Shape::Triangle,
-                    scene,
-                    an,
-                    ops,
-                );
-                depth = t.depth;
-            }
-            let told = Box::new(occlusion_scene(scene, s));
-            ops.push(GameOp::Occlude { depth, normal: t.normal, between, dst: light, scene: told });
+            let depth = self
+                .plain_depth(vfs, renderer, programs, game, depth_ms, t.depth, msaa, full, scene, an, ops);
+            use aerugo_gfx::filter::Filter;
+            let told = occlusion_scene(scene, s);
+            ops.push(GameOp::Filter {
+                filter: Filter::Occlude,
+                reads: vec![depth, t.normal],
+                dst: between,
+                told,
+            });
+            ops.push(GameOp::Filter {
+                filter: Filter::Soften,
+                reads: vec![between, t.normal],
+                dst: light,
+                told: Vec::new(),
+            });
             // (The game's own last step: the picture times the light.)
             self.pass(
                 vfs,
@@ -1602,12 +1676,49 @@ impl PostChain {
                 colors: vec![TargetRef::Target(t.water_mask_ms)],
                 depth: Some(depth_ms),
             });
+            // (Aerugo's own: the same draws once more tell where the water's surface lies.)
+            let surface: Vec<GameOp> = match s.reflections && s.broken_screen.is_none() {
+                true => water.mask.iter().filter_map(with_depth).collect(),
+                false => Vec::new(),
+            };
             ops.append(&mut water.mask);
             ops.push(resolve(t.water_mask_ms, t.water_mask));
             over_scene!();
             ops.push(GameOp::SetTargets { colors: vec![m], depth: Some(depth_ms) });
             ops.append(&mut water.draws);
             ops.push(resolve(color, t.resolved));
+            if !surface.is_empty()
+                && let Some(kept) = self.surface_targets(renderer, full, msaa)
+            {
+                ops.push(GameOp::Mark("reflections"));
+                let [surface_ms, surface_depth, mirrored] = kept;
+                ops.push(GameOp::ClearDepth(surface_ms, 1.0, 0, 3));
+                ops.push(GameOp::SetTargets {
+                    colors: vec![TargetRef::Target(t.water_mask_ms)],
+                    depth: Some(surface_ms),
+                });
+                ops.extend(surface);
+                let mut plain = |from, to, chain: &mut PostChain, ops: &mut Vec<GameOp>| {
+                    chain.plain_depth(vfs, renderer, programs, game, from, to, msaa, full, scene, an, ops)
+                };
+                let depth = plain(depth_ms, t.depth, self, ops);
+                let water_depth = plain(surface_ms, surface_depth, self, ops);
+                let p = scene.projection;
+                let up = scene.view.transform_vector3(glam::Vec3::Y).normalize_or_zero();
+                ops.push(GameOp::Filter {
+                    filter: aerugo_gfx::filter::Filter::Reflect,
+                    reads: vec![depth, water_depth, t.water_mask, t.water_copy, t.resolved],
+                    dst: mirrored,
+                    told: aerugo_gfx::filter::told(&[
+                        [p.x_axis.x, p.y_axis.y, p.z_axis.x, p.z_axis.y],
+                        [scene.near, scene.far, REFLECTED_REACH, 1.0],
+                        up.extend(0.0).to_array(),
+                    ]),
+                });
+                let to = TargetRef::Target(t.b);
+                self.copy(vfs, renderer, programs, game, tex(mirrored), to, full, scene, an, ops);
+                now_in!(b);
+            }
         }
         ops.push(GameOp::Mark("glow"));
         // The glow, then the effects over it (one magic's the other way round).

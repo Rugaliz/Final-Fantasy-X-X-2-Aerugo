@@ -3116,6 +3116,7 @@ impl FieldView {
             hdao: if hdao > 3 { 0 } else { hdao },
             own_occlusion: hdao > 3,
             contact_shadows: picture.contact_shadows,
+            reflections: picture.reflections,
             main_light,
             // The scene context's glow as the map's set-up left it (PhyreScene::setupPostProcessParams: the
             // GlobalCamera's, its lower threshold at least 0.35, off on Zanarkand's dock and two demo maps).
