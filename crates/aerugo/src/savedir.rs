@@ -11,13 +11,13 @@ use std::time::SystemTime;
 use aerugo_vfs::install::{STEAM_APP_ID, steam_libraries, steam_roots};
 
 /// The files there can be: the autosave and those of the save spheres.
-const FILES: usize = 200;
+pub const FILES: usize = 200;
 /// The one with the autosave.
-const AUTOSAVE: usize = 0;
+pub const AUTOSAVE: usize = 0;
 /// The copy of the original's saves, made in Aerugo's folder before the first write among them.
 const BACKUP: &str = "backup of the original's saves";
 
-fn name(n: usize) -> String {
+pub fn name(n: usize) -> String {
     format!("ffx_{n:03}")
 }
 
@@ -120,7 +120,7 @@ pub fn before_write() {
     }
 }
 
-fn copy_all(from: &Path, to: &Path) -> std::io::Result<usize> {
+pub fn copy_all(from: &Path, to: &Path) -> std::io::Result<usize> {
     std::fs::create_dir_all(to)?;
     let mut copied = 0;
     for n in 0..FILES {
@@ -134,7 +134,7 @@ fn copy_all(from: &Path, to: &Path) -> std::io::Result<usize> {
 }
 
 /// A file copied with its date (the load screen shows it).
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::write(to, std::fs::read(from)?)?;
     let written = std::fs::metadata(from)?.modified()?;
     std::fs::File::options().write(true).open(to)?.set_modified(written)

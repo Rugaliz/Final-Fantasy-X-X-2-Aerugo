@@ -8,6 +8,7 @@ use aerugo_debug_ui::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense
 use aerugo_vfs::{ArchiveId, ArchiveStatus, GameId, Install, Language};
 
 use crate::options::Facts;
+use crate::save_manager::{Places, SaveManager};
 use crate::settings::Settings;
 use crate::settings_ui::{Held, Names, Panel, Tab, colours, style};
 
@@ -170,6 +171,7 @@ const PICTURE_STRIP: Rect = Rect { min: pos2(457.0, 24.0), max: pos2(1280.0, 330
 pub struct Found {
     pub picture: Option<(u32, u32, Vec<u8>)>,
     names: Names,
+    places: Places,
 }
 
 fn read_found(install: &Install) -> Found {
@@ -180,7 +182,9 @@ fn read_found(install: &Install) -> Found {
     }
     let picture = vfs.read(PICTURE).map_err(|e| e.to_string()).and_then(|d| rgba(&d));
     let lines = aerugo_sim::main_menu::tables::lockit(&vfs, Language::English);
+    let places = Places::read(&vfs);
     Found {
+        places,
         picture: picture.map_err(|e| log::warn!("{PICTURE}: {e}")).ok(),
         names: Names::new(lines.iter().map(|l| String::from_utf8_lossy(l).into_owned()).collect()),
     }
@@ -214,6 +218,8 @@ pub struct Launcher {
     pub settings_open: bool,
     panel: Panel,
     names: Names,
+    places: Places,
+    save_manager: SaveManager,
     reading: Option<Receiver<Found>>,
     picture: Option<egui::TextureId>,
     /// How many saves are in Aerugo's own folder only.
@@ -244,6 +250,7 @@ impl Launcher {
     /// The save folder was chosen, or saves were copied.
     pub fn saves_changed(&mut self) {
         self.left_saves = crate::savedir::left_behind().len();
+        self.save_manager.changed();
     }
 
     fn show_launcher_page(&mut self) {
@@ -272,6 +279,8 @@ impl Launcher {
         let found = self.reading.as_ref()?.try_recv().ok()?;
         self.reading = None;
         self.names = found.names;
+        self.places = found.places;
+        self.save_manager.changed();
         found.picture
     }
 
@@ -367,6 +376,8 @@ impl Launcher {
                     let text = if self.settings_open { "Close settings" } else { "Settings" };
                     if ui.add(egui::Button::new(RichText::new(text).size(16.0))).clicked() {
                         self.settings_open = !self.settings_open;
+                        // (The game may have saved since.)
+                        self.save_manager.changed();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(egui::Button::new(RichText::new("Quit").size(16.0))).clicked() {
@@ -428,6 +439,11 @@ impl Launcher {
         match self.panel.tab {
             Tab::Options(section) => self.panel.options(ui, section, shown.settings, shown.facts),
             Tab::Controls => self.panel.bindings(ui, shown.settings, &self.names, shown.held),
+            Tab::Saves => {
+                self.saves(ui, shown.settings, action);
+                ui.add_space(6.0);
+                self.save_manager.ui(ui, &self.places);
+            }
             Tab::Launcher => {
                 egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                     self.own_page(ui, shown, action);
@@ -468,8 +484,6 @@ impl Launcher {
                 *action = Some(LauncherAction::Rescan);
             }
         });
-        ui.add_space(10.0);
-        self.saves(ui, shown.settings, action);
         ui.add_space(10.0);
         ui.label(RichText::new("This window").size(16.0).strong());
         crate::settings_ui::row(ui, 0, "Text size", true, |ui| {

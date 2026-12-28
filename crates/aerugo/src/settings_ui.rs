@@ -14,16 +14,18 @@ use crate::settings::Settings;
 pub enum Tab {
     Options(Section),
     Controls,
+    Saves,
     Launcher,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 7] = [
         Tab::Options(Section::Display),
         Tab::Options(Section::Picture),
         Tab::Options(Section::Sound),
         Tab::Options(Section::Game),
         Tab::Controls,
+        Tab::Saves,
         Tab::Launcher,
     ];
 
@@ -31,6 +33,7 @@ impl Tab {
         match self {
             Tab::Options(s) => s.label(),
             Tab::Controls => "Controls",
+            Tab::Saves => "Saves",
             Tab::Launcher => "Launcher",
         }
     }

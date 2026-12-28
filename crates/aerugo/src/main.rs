@@ -18,6 +18,7 @@ mod launcher;
 mod music_layer;
 mod options;
 mod phyre;
+mod save_manager;
 mod savedir;
 mod scene;
 mod scene_skip;
