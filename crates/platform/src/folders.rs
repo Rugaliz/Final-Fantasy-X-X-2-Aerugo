@@ -18,6 +18,10 @@ mod system {
     pub fn documents() -> Option<PathBuf> {
         get_known_folder_path(KnownFolder::Documents)
     }
+
+    pub fn pictures() -> Option<PathBuf> {
+        get_known_folder_path(KnownFolder::Pictures)
+    }
 }
 
 #[cfg(not(windows))]
@@ -48,29 +52,35 @@ mod system {
         named("XDG_CACHE_HOME", ".cache")
     }
 
-    pub fn documents() -> Option<PathBuf> {
+    fn listed(variable: &str, on_macos: &str) -> Option<PathBuf> {
         if cfg!(target_os = "macos") {
-            return Some(home()?.join("Documents"));
+            return Some(home()?.join(on_macos));
         }
         let list = std::fs::read_to_string(settings()?.join("user-dirs.dirs")).ok()?;
-        super::documents_in(&list, &home()?)
+        super::folder_in(&list, variable, &home()?)
+    }
+
+    pub fn documents() -> Option<PathBuf> {
+        listed("XDG_DOCUMENTS_DIR", "Documents")
+    }
+
+    pub fn pictures() -> Option<PathBuf> {
+        listed("XDG_PICTURES_DIR", "Pictures")
     }
 }
 
-pub use system::{cache, documents, settings};
+pub use system::{cache, documents, pictures, settings};
 
-/// The documents folder in the desktop's list of folders (`user-dirs.dirs`): `XDG_DOCUMENTS_DIR="$HOME/Documents"`. The home
-/// folder itself means there is none.
+/// A folder in the desktop's list of folders (`user-dirs.dirs`): `XDG_DOCUMENTS_DIR="$HOME/Documents"`. The home folder itself
+/// means there is none.
 #[cfg(any(not(windows), test))]
-fn documents_in(list: &str, home: &std::path::Path) -> Option<PathBuf> {
-    let line = list
-        .lines()
-        .rev()
-        .find_map(|l| l.trim().strip_prefix("XDG_DOCUMENTS_DIR=")?.strip_prefix('"')?.split_once('"'));
-    let value = line?.0;
+fn folder_in(list: &str, variable: &str, home: &std::path::Path) -> Option<PathBuf> {
+    let value =
+        |l: &str| Some(l.trim().strip_prefix(variable)?.strip_prefix("=\"")?.split_once('"')?.0.to_owned());
+    let value = list.lines().rev().find_map(value)?;
     let dir = match value.strip_prefix("$HOME") {
         Some(rest) => home.join(rest.trim_start_matches('/')),
-        None => PathBuf::from(value),
+        None => PathBuf::from(&value),
     };
     (dir.is_absolute() && dir != home).then_some(dir)
 }
@@ -83,13 +93,16 @@ mod tests {
     #[test]
     fn documents_of_the_desktops_list() {
         let home = std::env::temp_dir();
-        let of = |list: &str| documents_in(list, &home);
+        let of = |list: &str| folder_in(list, "XDG_DOCUMENTS_DIR", &home);
         assert_eq!(of("# a note\nXDG_DOCUMENTS_DIR=\"$HOME/Papers\"\n"), Some(home.join("Papers")));
         assert_eq!(of("XDG_DOCUMENTS_DIR=\"$HOME/\"\n"), None);
         assert_eq!(of("XDG_MUSIC_DIR=\"$HOME/Music\"\n"), None);
         let other = home.join("elsewhere");
         assert_eq!(of(&format!("XDG_DOCUMENTS_DIR=\"{}\"", other.display())), Some(other));
-        assert_eq!(documents_in("XDG_DOCUMENTS_DIR=\"papers\"", Path::new("/home/x")), None);
+        assert_eq!(
+            folder_in("XDG_DOCUMENTS_DIR=\"papers\"", "XDG_DOCUMENTS_DIR", Path::new("/home/x")),
+            None
+        );
     }
 
     #[test]

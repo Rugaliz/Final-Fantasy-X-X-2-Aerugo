@@ -10,6 +10,7 @@ mod models;
 mod mods;
 pub(crate) mod movies;
 mod opening;
+mod photo;
 mod save_screen;
 mod scripts;
 mod sounds;

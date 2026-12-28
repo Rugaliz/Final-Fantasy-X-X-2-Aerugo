@@ -277,6 +277,9 @@ pub struct FieldView {
     /// Scenes being skipped, and how the player wants it.
     skip: crate::scene_skip::SceneSkip,
     pub skip_scenes: crate::settings::SkipScenes,
+    /// Photo mode while it is on, and whether its buttons were held before.
+    photo: Option<super::photo::Photo>,
+    photo_buttons: bool,
     /// The size of the message windows and their texts in percent.
     pub text_size: u32,
     /// When the skip began, for the log: the steps and the time.
@@ -571,6 +574,8 @@ impl FieldView {
             esc_script_at: 0.0,
             skip: Default::default(),
             skip_scenes: Default::default(),
+            photo: None,
+            photo_buttons: false,
             text_size: 100,
             skip_from: None,
             skip_spent: Default::default(),
@@ -684,6 +689,35 @@ impl FieldView {
             return Some(s.event().state.windows.get(2).is_some_and(|w| w.atel_state == 2));
         }
         (s.path.ends_with(LOGOS_EVENT) || s.path.ends_with(CREDITS_EVENT)).then_some(false)
+    }
+
+    /// F10, or both sticks pressed in: photo mode on; its own input while it is.
+    fn photo_mode(&mut self, ui: &egui::Ui) {
+        let sticks = self.pad.held & (1 << 21) != 0 && self.pad.held & (1 << 22) != 0;
+        let sticks = sticks && !std::mem::replace(&mut self.photo_buttons, sticks);
+        let asked = sticks || ui.input(|i| i.key_pressed(egui::Key::F10));
+        let dt = ui.input(|i| i.stable_dt).min(0.1);
+        match &mut self.photo {
+            Some(photo) => {
+                if photo.frame(ui, &self.pad, dt) || sticks || self.session.is_none() {
+                    self.photo = None;
+                    self.paused = false;
+                    self.ignore_escape = true;
+                }
+            }
+            None if asked && self.game && !self.paused && !self.pause_menu => {
+                let free = self.opening.is_none() && !self.full_menu_up && !self.skip.running();
+                let film = self
+                    .session
+                    .as_ref()
+                    .is_none_or(|s| s.event().state.movie.as_ref().is_some_and(|m| m.playing));
+                if free && !film {
+                    self.photo = Some(super::photo::Photo::new());
+                    self.paused = true;
+                }
+            }
+            None => {}
+        }
     }
 
     /// A scene is being skipped.
@@ -1652,6 +1686,12 @@ impl FieldView {
         // The keyboard through the remaster's bindings (crate::keys): the arrows walk (Shift held: slower), C or
         // Enter confirms and talks, X or Backspace cancels, Z talks with the second button, Escape skips a movie
         // (on the game screen, otherwise pauses).
+        self.photo_mode(ui);
+        // (In photo mode nothing is the game's.)
+        if self.photo.is_some() {
+            self.keys.clear();
+            self.pad = PadState { connected: self.pad.connected, ..PadState::default() };
+        }
         let keys_word = crate::keys::pad_word(&self.keys);
         let keys_pressed = keys_word & !self.keys_before;
         self.keys_before = keys_word;
@@ -1674,6 +1714,7 @@ impl FieldView {
         let pad_held = if self.takes_start() { self.pad.buttons } else { self.pad.buttons & !bit::START };
         let escape =
             ui.input(|i| i.key_pressed(egui::Key::Escape)) && !std::mem::take(&mut self.ignore_escape);
+        let escape = escape && self.photo.is_none();
         let now_s = self.started.elapsed().as_secs_f32();
         let from = std::mem::replace(&mut self.esc_script_at, now_s);
         let escape = escape || self.esc_script.iter().any(|&t| from < t && t <= now_s);
@@ -2309,6 +2350,9 @@ impl FieldView {
                 });
             }
             self.paint_skip(ui, shown);
+            if let Some(photo) = &self.photo {
+                photo.paint(ui, shown);
+            }
         });
         // (The app's own pause menu is off the game screen: the Esc menu stands there.)
         if self.pause_menu && !self.game {
@@ -2682,6 +2726,8 @@ impl FieldView {
             &frame_snapshot.geometry,
             &s.ahead.as_ref().unwrap_or(&frame_snapshot).layer2d,
         );
+        let scene_only = self.photo.is_some().then(|| layer2d.scene_only());
+        let layer2d = scene_only.as_ref().unwrap_or(layer2d);
         if self.follow_player
             && let Some(pos) = frame_snapshot.player_pos
         {
@@ -2718,7 +2764,7 @@ impl FieldView {
         let alpha = if smooth { self.alpha } else { 1.0 };
         let previous =
             self.previous.as_ref().filter(|p| alpha < 1.0 && !frame_snapshot.view.cut_from(&p.view));
-        let view = frame_snapshot.view.clone().blended_from(previous.map(|p| &p.view), alpha);
+        let mut view = frame_snapshot.view.clone().blended_from(previous.map(|p| &p.view), alpha);
         // (RUST_LOG=smooth=trace: each drawn picture's share of the step and where its camera is.)
         log::trace!(
             target: "smooth",
@@ -2751,6 +2797,15 @@ impl FieldView {
         let backdrop = map_layers.as_deref().filter(|_| self.game && layer2d.prebg_on && !title);
         let own_camera = backdrop.and(layer2d.prebg_camera);
         let backdrop = backdrop.filter(|_| !over_scene);
+        // (A pre-rendered picture has one camera: photo mode shows it as it is.)
+        let mut lens = field_fov_y(snap.screen_distance, snap.lens_half_height);
+        let mut photo_up = None;
+        if let (Some(photo), None, Some(eye), Some(focus)) =
+            (&mut self.photo, own_camera, view.eye, view.focus)
+        {
+            let (eye, focus, up, fov) = photo.camera(eye, focus, lens);
+            (view.eye, view.focus, lens, photo_up) = (Some(eye.into()), Some(focus.into()), fov, Some(up));
+        }
         let (cam_eye, cam_focus) = match own_camera {
             Some(c) => (Some(c.eye), Some(c.at)),
             None => (view.eye, view.focus),
@@ -2767,8 +2822,7 @@ impl FieldView {
         let view_proj = match (self.camera_mode, cam_eye, cam_focus, map_camera) {
             (CameraMode::Script, Some(eye), Some(focus), _) => {
                 let extent = s.map.as_ref().map_or(0.0, |m| (m.max - m.min).length() * 10.0);
-                let fov = field_fov_y(snap.screen_distance, snap.lens_half_height);
-                policy(script_camera(eye, focus, fov, snap.roll, extent), FIELD_FRAME)
+                policy(script_camera(eye, focus, lens, snap.roll, extent), FIELD_FRAME)
             }
             (CameraMode::Map, _, _, Some(vp)) => vp,
             _ => self.orbit.view_proj(aspect),
@@ -2788,11 +2842,21 @@ impl FieldView {
                     (drawn_px.0 as f32, drawn_px.1 as f32),
                 )
             }
+            (true, CameraMode::Script, Some(eye), Some(focus)) if photo_up.is_some() => {
+                let size = (drawn_px.0 as f32, drawn_px.1 as f32);
+                crate::phyre::scene::SceneConstants::scene_camera(
+                    Vec3::from(eye),
+                    Vec3::from(focus),
+                    photo_up.expect("checked"),
+                    (lens, size.0 / size.1.max(1.0)),
+                    size,
+                )
+            }
             (true, CameraMode::Script, Some(eye), Some(focus)) => {
                 crate::phyre::scene::SceneConstants::camera_lens(
                     Vec3::from(eye),
                     Vec3::from(focus),
-                    field_fov_y(snap.screen_distance, snap.lens_half_height),
+                    lens,
                     drawn_px.0 as f32,
                     drawn_px.1 as f32,
                 )
@@ -3531,6 +3595,14 @@ impl FieldView {
                 && let Err(e) = crate::phyre::dump_frame(&frame, &s.phyre.programs.hashes(), &path)
             {
                 log::warn!("frame dump: {e}");
+            }
+            if let Some(photo) = &mut self.photo
+                && std::mem::take(&mut photo.wanted)
+            {
+                match renderer.render_frame_offscreen(frame.clone(), px) {
+                    Ok(pixels) => photo.save(&pixels, px),
+                    Err(e) => log::error!("the picture: {e:#}"),
+                }
             }
             // AERUGO_SHOTS=<dir>;<seconds>[;<from>]: the game frame written to <dir>/<n>.ppm every that many seconds
             // from a time on (for looking at a run with no window shown).

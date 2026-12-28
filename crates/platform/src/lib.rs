@@ -122,6 +122,11 @@ pub fn documents_dir() -> Option<PathBuf> {
     folders::documents()
 }
 
+/// The user's folder of pictures.
+pub fn pictures_dir() -> Option<PathBuf> {
+    folders::pictures()
+}
+
 /// The name of Aerugo's folder among the user's settings, and the one it had before.
 const FOLDER: &str = "ffx_x-2_aerugo";
 const OLD_FOLDER: &str = "aerugo";

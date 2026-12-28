@@ -179,6 +179,24 @@ pub struct Layer2dSnapshot {
 }
 
 impl Layer2dSnapshot {
+    /// The pictures that are part of the scene alone, without anything of the interface (photo mode).
+    pub fn scene_only(&self) -> Layer2dSnapshot {
+        Layer2dSnapshot {
+            event: self.event,
+            player: self.player,
+            prebg_on: self.prebg_on,
+            prebg_camera: self.prebg_camera,
+            prebg_cropped: self.prebg_cropped,
+            prebg_bias: self.prebg_bias,
+            prebg_animations: self.prebg_animations.clone(),
+            prebg_scene: self.prebg_scene,
+            prebg_layers: self.prebg_layers.clone(),
+            film: self.film.clone(),
+            language_type: self.language_type,
+            ..Layer2dSnapshot::default()
+        }
+    }
+
     pub fn of(event: &Event) -> Layer2dSnapshot {
         let st = &event.state;
         use aerugo_sim::field::pre_bg;
