@@ -2,6 +2,7 @@
 //! Stored cameras show the aspect policy: the frame the layers were made for is cropped (following a point)
 //! or fitted at any viewport ratio.
 
+use super::exports::Wanted;
 use aerugo_debug_ui::egui;
 use aerugo_formats::camera::{Camera, Projection, read_cameras};
 use aerugo_formats::phyre::Cluster;
@@ -76,6 +77,12 @@ pub struct MapBrowser {
 }
 
 impl MapBrowser {
+    /// What can be exported of what is shown.
+    pub fn exports(&self) -> Vec<(&'static str, Wanted)> {
+        let model = self.loaded.as_ref().and_then(|l| l.entry.model.clone());
+        model.map(|m| ("Export model (glTF)", Wanted::File(m))).into_iter().collect()
+    }
+
     pub fn new() -> MapBrowser {
         MapBrowser {
             maps: None,

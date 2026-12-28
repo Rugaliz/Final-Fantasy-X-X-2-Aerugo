@@ -1,10 +1,13 @@
-//! Asset viewer: browses the game data. Tabs are added as readers arrive.
+//! The viewer: the game's models with their motions, its textures, sounds and music, movies, maps and tables, to look at and
+//! to export; and the mods found. (The scripts and the field runner are for work on Aerugo itself: `--viewer`.)
 
+mod exports;
 mod features;
 pub(crate) mod field;
 mod filelist;
 mod maps;
 mod models;
+mod mods;
 pub(crate) mod movies;
 mod opening;
 mod save_screen;
@@ -30,36 +33,39 @@ use textures::TextureBrowser;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Tables,
-    Textures,
     Models,
-    Maps,
+    Textures,
     Sounds,
     Movies,
+    Maps,
+    Tables,
+    Mods,
     Scripts,
     Field,
 }
 
 impl Tab {
-    const ALL: [Tab; 8] = [
-        Tab::Tables,
-        Tab::Textures,
+    const ALL: [Tab; 9] = [
         Tab::Models,
-        Tab::Maps,
+        Tab::Textures,
         Tab::Sounds,
         Tab::Movies,
+        Tab::Maps,
+        Tab::Tables,
+        Tab::Mods,
         Tab::Scripts,
         Tab::Field,
     ];
 
     fn name(self) -> &'static str {
         match self {
-            Tab::Tables => "tables",
-            Tab::Textures => "textures",
             Tab::Models => "models",
-            Tab::Maps => "maps",
+            Tab::Textures => "textures",
             Tab::Sounds => "sounds",
             Tab::Movies => "movies",
+            Tab::Maps => "maps",
+            Tab::Tables => "tables",
+            Tab::Mods => "mods",
             Tab::Scripts => "scripts",
             Tab::Field => "field",
         }
@@ -67,15 +73,21 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
-            Tab::Tables => "Tables",
-            Tab::Textures => "Textures",
             Tab::Models => "Models",
-            Tab::Maps => "Maps",
-            Tab::Sounds => "Sounds",
+            Tab::Textures => "Textures",
+            Tab::Sounds => "Music & sounds",
             Tab::Movies => "Movies",
+            Tab::Maps => "Maps",
+            Tab::Tables => "Tables",
+            Tab::Mods => "Mods",
             Tab::Scripts => "Scripts",
             Tab::Field => "Field",
         }
+    }
+
+    /// For work on Aerugo itself.
+    fn for_developers(self) -> bool {
+        matches!(self, Tab::Scripts | Tab::Field)
     }
 }
 
@@ -92,6 +104,10 @@ pub struct Viewer {
     movies: MoviePlayer,
     scripts: ScriptBrowser,
     field: FieldView,
+    mods: mods::ModList,
+    exports: Option<exports::Exports>,
+    /// The developers' tabs show too.
+    pub developer: bool,
     audio: Option<aerugo_audio::AudioOutput>,
     /// The volumes the output has.
     volumes: Option<aerugo_audio::Volumes>,
@@ -135,12 +151,15 @@ impl Viewer {
                 None
             }
         };
+        // The files as they are, for the exports.
+        let mut plain = None;
         let (vfs, error) = match install {
             None => (None, Some("No game installation selected.".to_owned())),
             Some(install) => {
                 let mut vfs = Vfs::new();
                 match vfs.mount_install(install) {
                     Ok(()) => {
+                        plain = Some(Arc::new(vfs.clone()));
                         lay_mods(&mut vfs, install);
                         (Some(Arc::new(vfs)), None)
                     }
@@ -155,7 +174,7 @@ impl Viewer {
         Viewer {
             vfs,
             error,
-            tab: Tab::ALL.into_iter().find(|t| t.name() == tab).unwrap_or(Tab::Tables),
+            tab: Tab::ALL.into_iter().find(|t| t.name() == tab).unwrap_or(Tab::Models),
             tables,
             textures: TextureBrowser::new(),
             models: ModelBrowser::new(),
@@ -164,6 +183,9 @@ impl Viewer {
             movies: MoviePlayer::new(),
             scripts: ScriptBrowser::new(),
             field: FieldView::new(text_language),
+            mods: mods::ModList::new(install.map(|i| i.root.as_path())),
+            exports: plain.map(|v| exports::Exports::new(v, text_language)),
+            developer: false,
             audio,
             volumes: None,
             game: false,
@@ -240,6 +262,7 @@ impl Viewer {
 
     /// Show the field runner on an event.
     pub fn open_field(&mut self, event: String) {
+        self.developer = true;
         self.tab = Tab::Field;
         self.field.open_later(event);
     }
@@ -324,11 +347,10 @@ impl Viewer {
                     action = Some(ViewerAction::Back);
                 }
                 ui.separator();
-                for (i, tab) in Tab::ALL.into_iter().enumerate() {
-                    ui.selectable_value(&mut self.tab, tab, tab.label())
-                        .on_hover_text(format!("Ctrl+{}", i + 1));
+                if !self.developer && self.tab.for_developers() {
+                    self.tab = Tab::Models;
                 }
-                // Ctrl+1 … Ctrl+7 switch tabs.
+                // Ctrl+1 … Ctrl+9 switch tabs.
                 let keys = [
                     egui::Key::Num1,
                     egui::Key::Num2,
@@ -338,8 +360,12 @@ impl Viewer {
                     egui::Key::Num6,
                     egui::Key::Num7,
                     egui::Key::Num8,
+                    egui::Key::Num9,
                 ];
-                for (tab, key) in Tab::ALL.into_iter().zip(keys) {
+                let shown = Tab::ALL.into_iter().filter(|t| self.developer || !t.for_developers());
+                for ((i, tab), key) in shown.enumerate().zip(keys) {
+                    ui.selectable_value(&mut self.tab, tab, tab.label())
+                        .on_hover_text(format!("Ctrl+{}", i + 1));
                     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
                         self.tab = tab;
                     }
@@ -352,6 +378,20 @@ impl Viewer {
                 }
             });
         });
+        let choices = match self.tab {
+            Tab::Models => self.models.exports(),
+            Tab::Textures => self.textures.exports(),
+            Tab::Sounds => self.sounds.exports(),
+            Tab::Movies => self.movies.exports(),
+            Tab::Maps => self.maps.exports(),
+            Tab::Tables => self.tables.exports(),
+            Tab::Mods | Tab::Scripts | Tab::Field => Vec::new(),
+        };
+        if let Some(e) =
+            self.exports.as_mut().filter(|_| !matches!(self.tab, Tab::Mods | Tab::Scripts | Tab::Field))
+        {
+            egui::Panel::bottom("viewer-exports").show(ui, |ui| e.ui(ui, choices));
+        }
         match (&self.vfs, &self.error) {
             (Some(vfs), _) => match self.tab {
                 Tab::Tables => self.tables.ui(ui, vfs),
@@ -360,6 +400,7 @@ impl Viewer {
                 Tab::Maps => self.maps.ui(ui, vfs, renderer),
                 Tab::Sounds => self.sounds.ui(ui, vfs, self.audio.as_ref()),
                 Tab::Movies => self.movies.ui(ui, vfs, renderer, self.audio.as_ref()),
+                Tab::Mods => self.mods.ui(ui, vfs),
                 Tab::Scripts => self.scripts.ui(ui, vfs),
                 Tab::Field => self.field.ui(ui, vfs, renderer, self.audio.as_ref()),
             },

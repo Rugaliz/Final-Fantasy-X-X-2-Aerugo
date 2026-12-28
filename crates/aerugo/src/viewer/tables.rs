@@ -1,5 +1,6 @@
 //! Data table browser: every table of both games, with decoded text, in any text language.
 
+use super::exports::Wanted;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -46,6 +47,13 @@ struct Row {
 }
 
 impl TableBrowser {
+    /// What can be exported of what is shown.
+    pub fn exports(&self) -> Vec<(&'static str, Wanted)> {
+        let table = self.loaded.iter().filter(|l| l.error.is_none());
+        let table = table.map(|l| ("Export table (CSV)", Wanted::File(l.resolved_path.clone())));
+        table.chain([("Export all monsters (CSV)", Wanted::Monsters)]).collect()
+    }
+
     pub fn new(lang: Language) -> TableBrowser {
         TableBrowser {
             game: Game::Ffx,

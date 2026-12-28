@@ -1,5 +1,6 @@
 //! Sound browser: every FSB5 bank of both games, its samples, playback through the mixer and a waveform.
 
+use super::exports::Wanted;
 use std::time::Instant;
 
 use aerugo_audio::{AudioOutput, Sound, VoiceId, VoiceParams};
@@ -18,6 +19,8 @@ struct OpenBank {
 
 #[derive(Debug)]
 struct Playing {
+    /// The bank's file and the sample's name.
+    of: (String, String),
     sample: usize,
     voice: VoiceId,
     started: Instant,
@@ -58,6 +61,21 @@ pub struct SoundBrowser {
 }
 
 impl SoundBrowser {
+    /// What can be exported of what is shown.
+    pub fn exports(&self) -> Vec<(&'static str, Wanted)> {
+        let mut out = Vec::new();
+        if let Some(p) = &self.playing {
+            let (bank, name) = p.of.clone();
+            out.push(("Export sound (WAV)", Wanted::Sample { bank, name }));
+        }
+        let whole = match self.mode {
+            Mode::Banks => self.bank.as_ref().map(|b| b.path.clone()),
+            Mode::Events => self.project.as_ref().and_then(|p| Some(p.banks.first()?.0.clone())),
+        };
+        out.extend(whole.map(|b| ("Export the whole bank (WAV)", Wanted::File(b))));
+        out
+    }
+
     pub fn new() -> SoundBrowser {
         SoundBrowser {
             mode: Mode::Events,
@@ -92,7 +110,8 @@ impl SoundBrowser {
             VoiceParams { gain: self.volume, looping: self.looping, ..VoiceParams::default() },
         );
         let envelope = envelope(&sound, 800);
-        self.playing = Some(Playing { sample: index, voice, started: Instant::now(), sound, envelope });
+        let of = (path.clone(), s.name.clone());
+        self.playing = Some(Playing { of, sample: index, voice, started: Instant::now(), sound, envelope });
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, vfs: &Vfs, audio: Option<&AudioOutput>) {
@@ -321,7 +340,9 @@ impl SoundBrowser {
             if looping { ", looping" } else { "" }
         );
         let envelope = envelope(&sound, 800);
-        self.playing = Some(Playing { sample: usize::MAX, voice, started: Instant::now(), sound, envelope });
+        let of = (path.clone(), sample.name.clone());
+        self.playing =
+            Some(Playing { of, sample: usize::MAX, voice, started: Instant::now(), sound, envelope });
     }
 
     fn events_ui(&mut self, ui: &mut egui::Ui, vfs: &Vfs, audio: Option<&AudioOutput>) {

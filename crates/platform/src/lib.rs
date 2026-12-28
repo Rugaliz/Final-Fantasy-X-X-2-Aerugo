@@ -126,6 +126,25 @@ pub fn set_portable(portable: bool) {
     PORTABLE.store(portable, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Show a folder in the system's file manager; it is made when it is not there.
+pub fn open_folder(dir: &Path) -> std::result::Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = path.to_string_lossy().replace('\\', "/");
+    // (Windows writes a long path's mark before it.)
+    let path = path.trim_start_matches("//?/").trim_start_matches('/');
+    let mut url = String::from("file:///");
+    for b in path.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                url.push(b as char)
+            }
+            _ => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    sdl3::url::open_url(&url).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
 pub fn portable() -> bool {
     PORTABLE.load(std::sync::atomic::Ordering::Relaxed)
 }

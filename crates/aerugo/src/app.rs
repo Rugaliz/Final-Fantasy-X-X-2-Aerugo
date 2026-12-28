@@ -280,6 +280,9 @@ impl App {
             }
         } else if start_in_viewer {
             app.open_viewer();
+            if let Some(v) = app.ui.viewer.as_mut() {
+                v.developer = true;
+            }
             if let (Some(v), Some(event)) = (app.ui.viewer.as_mut(), start_field) {
                 v.open_field(event);
             }

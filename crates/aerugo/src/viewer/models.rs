@@ -1,5 +1,6 @@
 //! Model browser: any `*.dae.phyre` model of both games in a 3D viewport with an orbit camera.
 
+use super::exports::Wanted;
 use aerugo_debug_ui::egui;
 use aerugo_gfx::Renderer;
 use aerugo_vfs::Vfs;
@@ -105,6 +106,16 @@ pub struct ModelBrowser {
 }
 
 impl ModelBrowser {
+    /// What can be exported of what is shown.
+    pub fn exports(&self) -> Vec<(&'static str, Wanted)> {
+        let Some((path, Ok(_))) = &self.loaded else { return Vec::new() };
+        let mut out = vec![("Export model (glTF)", Wanted::File(path.clone()))];
+        if !self.motions.is_empty() {
+            out.push(("Export motion files (glTF)", Wanted::Motions(path.clone())));
+        }
+        out
+    }
+
     pub fn new() -> ModelBrowser {
         ModelBrowser {
             files: None,

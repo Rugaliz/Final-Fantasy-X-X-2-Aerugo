@@ -6,6 +6,7 @@
 //! cleared to black, then Phyre's fullscreen triangle (CreateFullscreenMeshInstance_oldversion a06120) through
 //! video.fx's VideoScreen pass, which converts with full-range BT.601.
 
+use super::exports::Wanted;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -74,6 +75,11 @@ impl std::fmt::Debug for MoviePlayer {
 }
 
 impl MoviePlayer {
+    /// What can be exported of what is shown.
+    pub fn exports(&self) -> Vec<(&'static str, Wanted)> {
+        self.playing.iter().map(|p| ("Export movie (WebM)", Wanted::File(p.path.clone()))).collect()
+    }
+
     pub fn new() -> MoviePlayer {
         MoviePlayer {
             files: None,

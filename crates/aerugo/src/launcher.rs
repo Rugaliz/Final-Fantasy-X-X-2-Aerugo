@@ -392,6 +392,15 @@ impl Launcher {
                 }
                 ui.add_space(4.0);
             }
+            ui.add_space(6.0);
+            let ready = self.current().is_some_and(Install::is_usable);
+            let lines = vec![
+                ("VIEWER & MODS".into(), 16.0),
+                ("models, textures, music, movies, export".into(), 12.0),
+            ];
+            if glass_button(ui, "Viewer and mods", 48.0, ready, &lines).clicked() {
+                *action = Some(LauncherAction::OpenViewer);
+            }
         });
     }
 
@@ -475,11 +484,6 @@ impl Launcher {
         ui.add_space(10.0);
         ui.label(RichText::new("Tools").size(16.0).strong());
         ui.horizontal_wrapped(|ui| {
-            let has_data = self.current().is_some_and(Install::is_usable);
-            let viewer = ui.add_enabled(has_data, egui::Button::new("Asset viewer"));
-            if viewer.on_disabled_hover_text("Needs the game data").clicked() {
-                *action = Some(LauncherAction::OpenViewer);
-            }
             if ui.button("Timing test scene").clicked() {
                 *action = Some(LauncherAction::OpenTestScene);
             }
@@ -594,14 +598,19 @@ fn sheet(ui: &egui::Ui, rect: Rect) {
     ui.painter().rect(rect, 4.0, fill, Stroke::new(1.0, colours::LINE), egui::StrokeKind::Inside);
 }
 
-/// A game's button in the original's manner: black glass with a light rim, lit blue from its edges, orange under the
-/// pointer.
-fn game_button(ui: &mut egui::Ui, game: GameId, status: &EntryStatus) -> egui::Response {
-    let ready = *status == EntryStatus::Ready;
-    let size = vec2(ui.available_width(), 58.0);
+/// A button in the original's manner: black glass with a light rim, lit blue from its edges, orange under the pointer. Its
+/// lines: each with its size, those of 12 points and less in a weaker colour.
+fn glass_button(
+    ui: &mut egui::Ui,
+    title: &str,
+    height: f32,
+    ready: bool,
+    lines: &[(String, f32)],
+) -> egui::Response {
+    let size = vec2(ui.available_width(), height);
     let sense = if ready { Sense::click() } else { Sense::hover() };
     let (rect, r) = ui.allocate_exact_size(size, sense);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ready, game.title()));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ready, title));
     let lit = ready && (r.hovered() || r.has_focus());
     let glow = match (ready, lit) {
         (false, _) => Color32::from_rgb(34, 36, 40),
@@ -625,6 +634,21 @@ fn game_button(ui: &mut egui::Ui, game: GameId, status: &EntryStatus) -> egui::R
         Stroke::new(if lit { 1.5 } else { 1.0 }, rim),
         egui::StrokeKind::Inside,
     );
+    let colour = if ready { colours::TEXT } else { Color32::from_gray(120) };
+    let height: f32 = lines.iter().map(|l| l.1 * 1.12).sum();
+    let mut y = rect.center().y - height / 2.0;
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    for (text, size) in lines {
+        let at = pos2(rect.center().x, y + size * 0.56);
+        let colour = if *size > 12.0 { colour } else { colours::WEAK };
+        painter.text(at, Align2::CENTER_CENTER, text, FontId::proportional(*size), colour);
+        y += size * 1.12;
+    }
+    if ready { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r }
+}
+
+/// A game's button.
+fn game_button(ui: &mut egui::Ui, game: GameId, status: &EntryStatus) -> egui::Response {
     let (name, part) = match game {
         GameId::Ffx => ("FINAL FANTASY X", None),
         GameId::FfxEternalCalm => ("FINAL FANTASY X", Some("ETERNAL CALM")),
@@ -637,20 +661,10 @@ fn game_button(ui: &mut egui::Ui, game: GameId, status: &EntryStatus) -> egui::R
         EntryStatus::NotImplemented => Some("not playable yet".to_owned()),
         other => Some(other.describe()),
     };
-    let mut lines: Vec<(String, f32, Color32)> = Vec::new();
-    let colour = if ready { colours::TEXT } else { Color32::from_gray(120) };
-    lines.push((name.to_owned(), if part.is_some() { 17.0 } else { 20.0 }, colour));
-    lines.extend(part.map(|p| (p.to_owned(), 14.0, colour)));
-    lines.extend(note.map(|n| (n, 12.0, colours::WEAK)));
-    let height: f32 = lines.iter().map(|l| l.1 * 1.12).sum();
-    let mut y = rect.center().y - height / 2.0;
-    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    for (text, size, colour) in lines {
-        let at = pos2(rect.center().x, y + size * 0.56);
-        painter.text(at, Align2::CENTER_CENTER, text, FontId::proportional(size), colour);
-        y += size * 1.12;
-    }
-    if ready { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r }
+    let mut lines: Vec<(String, f32)> = vec![(name.to_owned(), if part.is_some() { 17.0 } else { 20.0 })];
+    lines.extend(part.map(|p| (p.to_owned(), 14.0)));
+    lines.extend(note.map(|n| (n, 12.0)));
+    glass_button(ui, game.title(), 58.0, *status == EntryStatus::Ready, &lines)
 }
 
 #[cfg(test)]

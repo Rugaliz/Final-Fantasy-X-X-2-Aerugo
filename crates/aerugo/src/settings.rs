@@ -306,7 +306,7 @@ impl GraphicsSettings {
 
 impl Default for UiSettings {
     fn default() -> Self {
-        Self { scale: 1.0, viewer_tab: "tables".into() }
+        Self { scale: 1.0, viewer_tab: "models".into() }
     }
 }
 

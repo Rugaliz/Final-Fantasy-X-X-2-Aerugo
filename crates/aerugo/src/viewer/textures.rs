@@ -1,5 +1,6 @@
 //! Texture browser: every `*.dds.phyre` texture of both games, any level and cube face.
 
+use super::exports::Wanted;
 use aerugo_debug_ui::egui;
 use aerugo_formats::phyre::Cluster;
 use aerugo_formats::texture::{Texture, read_textures};
@@ -26,6 +27,11 @@ struct Shown {
 }
 
 impl TextureBrowser {
+    /// What can be exported of what is shown.
+    pub fn exports(&self) -> Vec<(&'static str, Wanted)> {
+        self.shown.iter().map(|s| ("Export as PNG", Wanted::File(s.path.clone()))).collect()
+    }
+
     pub fn new() -> TextureBrowser {
         TextureBrowser {
             files: None,
