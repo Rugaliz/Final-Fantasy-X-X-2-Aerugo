@@ -615,6 +615,11 @@ pub struct Attachment {
     /// Parts hidden by number (Ch_ModelSetHide), and every part's alpha when one was set for all.
     pub parts_hidden: Vec<bool>,
     pub parts_alpha: Option<f32>,
+    /// Its element values and last frame, and its cloth (the Brotherhood's tassels) with what the last frame gave the draw.
+    pub joints: Option<(u16, Vec<crate::chr::elements::Joint>)>,
+    pub frame: Option<ChrFrame>,
+    pub cloth: Option<crate::chr::cloth::ClothState>,
+    pub cloth_draw: Option<std::sync::Arc<crate::chr::cloth::ClothDraw>>,
 }
 
 /// One of the eight message windows: the event side's record (msg_window) and the message module's part.
@@ -1955,6 +1960,58 @@ impl FieldState {
             let draw = data.frame(state, chr, &frame.world, &frame.elems, &env);
             self.cloth_draws[w] = Some(std::sync::Arc::new(draw));
         }
+        // The held bodies' (weapons).
+        for held in self.attachments.iter_mut().flatten().flatten().filter(|h| !h.hidden) {
+            let data = self.model_cloth.get(&held.model).cloned().flatten();
+            let (Some(data), Some(frame)) = (data, held.frame.as_ref()) else { continue };
+            let chr = &mut held.chr;
+            let state = held.cloth.get_or_insert_with(|| {
+                crate::chr::cloth::ClothState::new(chr, &data.model, Some(&data.triangles))
+            });
+            let draw = data.frame(state, &mut held.chr, &frame.world, &frame.elems, &env);
+            held.cloth_draw = Some(std::sync::Arc::new(draw));
+        }
+    }
+
+    /// The batch's part of the bodies that others hold: bodies like all others, hung on their holder's element.
+    fn held_batch(&mut self) {
+        for w in 0..self.attachments.len() {
+            for k in 0..2 {
+                let Some(mut held) = self.attachments[w][k].take() else { continue };
+                if held.hidden {
+                    // (Shown again, its cloth falls anew: chr_set_hide_bits, 82ba30.)
+                    held.chr.set_u32(0x820, held.chr.u32(0x820) | 4);
+                    self.attachments[w][k] = Some(held);
+                    continue;
+                }
+                let (frames, actors) = (&self.chr_frames, &self.actors);
+                let world = BatchWorld {
+                    rigs: &self.model_rigs,
+                    optpos: &self.model_optpos,
+                    scales: &self.model_motion_scales,
+                    focus: self.camera.focus,
+                    looked_at_point: crate::ffx2::body::HEAD_POINT,
+                    ease: self.ease_world(),
+                    frame_of: &|t: usize| {
+                        let f = frames.get(t).cloned().flatten()?;
+                        Some((f, actors.get(t).and_then(|a| a.model)))
+                    },
+                    chr_at: &|t: usize| self.chrs.get(t).is_some_and(Option::is_some),
+                };
+                let body = BatchBody {
+                    model: held.model,
+                    chr: Some(&mut held.chr),
+                    joints: &mut held.joints,
+                    player: None,
+                    draw_offset: [0.0; 3],
+                    last: held.frame.take(),
+                    org: None,
+                    driven: None,
+                };
+                held.frame = batch_body(body, &world, &mut self.crt_rand).1;
+                self.attachments[w][k] = Some(held);
+            }
+        }
     }
 
     /// The batch step for every body: first the bodies standing on their own, then the hung ones (so these
@@ -1989,6 +2046,7 @@ impl FieldState {
                 self.face_tick(w);
             }
         }
+        self.held_batch();
     }
 
     /// What the choice of eased elements reads: the shown camera record's eye side (its pitch where it moves by
@@ -8960,6 +9018,8 @@ pub fn register(n: &mut Natives<FieldState>) {
     // Actors: bind a character model (0134 is the same native).
     fn bind_model(g: &mut FieldState, c: &mut NativeCall) -> Value {
         let id = c.stack.pop_int();
+        // (019d(0) first: the body the worker had goes, with all it held.)
+        sys_natives::unbind(g, c.worker, false);
         // (The body is a new record: nothing the last one was given stays.)
         let (parts_hidden, parts_alpha) = made_parts(id as u16);
         let a = g.actor(c.worker);

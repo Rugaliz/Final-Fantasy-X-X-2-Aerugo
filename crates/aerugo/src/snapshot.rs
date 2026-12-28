@@ -741,7 +741,7 @@ impl BodiesSnapshot {
                     caster: None,
                     world: Some(engine_world(&world)),
                     size: [1.0; 3],
-                    cloth: None,
+                    cloth: held.cloth_draw.clone(),
                     parts_hidden: held.parts_hidden.clone(),
                     parts_alpha: Vec::new(),
                     parts_placed: Vec::new(),

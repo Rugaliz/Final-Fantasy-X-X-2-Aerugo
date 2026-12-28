@@ -850,7 +850,7 @@ fn chr_data_dispose(g: &mut FieldState, model: i32) -> i32 {
 
 /// Unbind a worker (019d): its body (attachments, the body, and with `dispose` the model's data), a camera or an
 /// object binding.
-fn unbind(g: &mut FieldState, w: usize, dispose: bool) {
+pub(super) fn unbind(g: &mut FieldState, w: usize, dispose: bool) {
     let (bind, id) = g.workers.list.get(w).map_or((0, 0), |wk| (wk.bind(), wk.u16(workers::BIND_ID)));
     if bind == 1 && g.chrs.get(w).is_some_and(Option::is_some) {
         for k in 0..2 {
@@ -994,8 +994,17 @@ pub(super) fn hold_body(g: &mut FieldState, w: usize, k: usize, model: u16, moun
     if g.attachments.len() <= w {
         g.attachments.resize(w + 1, [None, None]);
     }
-    g.attachments[w][k] =
-        Some(super::Attachment { model, chr: ch, hidden: false, parts_hidden, parts_alpha });
+    g.attachments[w][k] = Some(super::Attachment {
+        model,
+        chr: ch,
+        hidden: false,
+        parts_hidden,
+        parts_alpha,
+        joints: None,
+        frame: None,
+        cloth: None,
+        cloth_draw: None,
+    });
     let wk = &mut g.workers.list[w];
     wk.set_u32(0xaf4 + k as u32 * 4, 1);
     wk.set_i32(0xafc + k as u32 * 4, mount);
