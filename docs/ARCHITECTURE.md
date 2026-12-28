@@ -48,6 +48,24 @@ cost of one tick (about 33 ms) of display latency. Interpolation can be switched
 A running game lives entirely inside one session value owned by the application. Leaving a game drops it
 and returns to the launcher. There are no mutable globals in game code.
 
+## Settings
+
+`options.rs` is the one list of what a player can set: each option's name, help, choices, and how it reads and writes the
+settings. The launcher's panel and the Esc menu's pages (`aerugo-sim`'s `escmenu`, the original's movie) are both made from
+it, so neither can have an option the other lacks. The settings file is written only when something changed.
+
+## Keeping the picture moving
+
+What takes long is done before it is needed, or in small pieces:
+
+- Models are read and parsed on worker threads; uploads are submitted and never waited for.
+- While the player walks, the fights that can start there are looked up (`aerugo-sim`'s `battle_ahead`): their files are
+  read, and their ground, party and monsters uploaded a little with each picture.
+- Shaders are translated once per computer (`phyre/translations.rs` keeps them in the cache folder).
+- The virtual file system keeps what was read lately; two threads never read the same file at once. `AERUGO_TRACE_READS=all`
+  logs every read there is, `AERUGO_FRAME_LOG=1` the frame times by part.
+- Full-screen buffers for rare effects take memory only once an effect uses them.
+
 ## Game data
 
 The Steam release stores its data in three archives (`FFX_Data.vbf`, `FFX2_Data.vbf`, `metamenu.vbf`).

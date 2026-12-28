@@ -314,7 +314,7 @@ impl Renderer {
         Ok(renderer)
     }
 
-    /// Run `f` with its buffer and texture uploads gathered into one submission, waited for once at the end
+    /// Run `f` with its buffer and texture uploads gathered into one submission, which runs while the program goes on
     /// (each upload otherwise submits and waits by itself). Nothing uploaded inside may be drawn with inside.
     pub fn batch_uploads<T>(&mut self, f: impl FnOnce(&mut Renderer) -> T) -> T {
         let started =
@@ -326,9 +326,9 @@ impl Renderer {
         out
     }
 
-    /// Upload a texture (all levels and layers); waits for the copy.
+    /// Upload a texture (all levels and layers).
     pub fn create_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureHandle> {
-        let texture = Texture::create(&self.ctx, desc)?;
+        let texture = self.batch_uploads(|r| Texture::create(&r.ctx, desc))?;
         let id = self.next_texture;
         self.next_texture += 1;
         self.textures.insert(id, TextureEntry { texture, source: None, views: HashMap::new() });
@@ -337,7 +337,7 @@ impl Renderer {
 
     /// Upload a picture that egui alone draws ([`Texture::create_for_interface`]).
     pub fn create_interface_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureHandle> {
-        let texture = Texture::create_for_interface(&self.ctx, desc)?;
+        let texture = self.batch_uploads(|r| Texture::create_for_interface(&r.ctx, desc))?;
         let id = self.next_texture;
         self.next_texture += 1;
         self.textures.insert(id, TextureEntry { texture, source: None, views: HashMap::new() });
@@ -346,7 +346,7 @@ impl Renderer {
 
     /// Upload a texture, enlarged as the picture's setting says ([`crate::enlarge`]).
     pub fn create_enlarged_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureHandle> {
-        let texture = self.made_enlarged(desc)?;
+        let texture = self.batch_uploads(|r| r.made_enlarged(desc))?;
         let id = self.next_texture;
         self.next_texture += 1;
         self.textures.insert(id, TextureEntry { texture, source: None, views: HashMap::new() });
@@ -812,6 +812,29 @@ impl Renderer {
         &self.ctx
     }
 
+    /// Time each frame on the card ([`Renderer::take_card_ms`]).
+    pub fn time_frames(&mut self, on: bool) {
+        self.game.timed = on;
+    }
+
+    /// The card's time for the newest frame that has finished, once (ms).
+    pub fn take_card_ms(&mut self) -> Option<f32> {
+        self.game.take_card_ms()
+    }
+
+    /// What kind of card it is: one of its own (not a part of the processor), and its memory in bytes.
+    pub fn card(&self) -> (bool, u64) {
+        // SAFETY: a valid physical device of this instance.
+        let (props, memory) = unsafe {
+            let (i, pd) = (&self.ctx.instance, self.ctx.physical_device);
+            (i.get_physical_device_properties(pd), i.get_physical_device_memory_properties(pd))
+        };
+        let own = props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
+        let heaps = &memory.memory_heaps[..memory.memory_heap_count as usize];
+        let local = heaps.iter().filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL));
+        (own, local.map(|h| h.size).max().unwrap_or(0))
+    }
+
     pub fn device_name(&self) -> &str {
         &self.ctx.device_name
     }
@@ -860,6 +883,7 @@ impl Renderer {
     /// Draw one frame. Returns `false` when nothing was presented (minimized window, swapchain rebuilt).
     /// egui texture changes are always applied, even when the frame is skipped.
     pub fn render(&mut self, input: &FrameInput<'_>) -> Result<bool> {
+        self.ctx.collect_uploads();
         if self.swapchain.is_none() {
             anyhow::bail!("a headless renderer has no window to draw to");
         }

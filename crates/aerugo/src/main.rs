@@ -2,6 +2,7 @@
 
 mod app;
 mod assets;
+mod auto_scale;
 mod blend;
 mod cli;
 #[cfg(test)]
@@ -49,6 +50,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     aerugo_platform::set_portable(cli.portable);
     let user_dir = aerugo_platform::user_dir();
     let settings_path = user_dir.join(SETTINGS_FILE);
+    let first_start = !settings_path.exists();
     let settings = Settings::load(&settings_path);
     log::info!("settings: {}", settings_path.display());
 
@@ -95,6 +97,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         effective.graphics.gpu = gpu.clone();
     }
     let opts = app::StartOptions {
+        first_start,
         settings_path,
         file_settings: settings,
         settings: effective,

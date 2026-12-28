@@ -52,8 +52,15 @@ fn push_aligned(out: &mut Vec<u8>, data: &[u8]) -> u64 {
     at
 }
 
-fn floats(v: impl IntoIterator<Item = f32>) -> Vec<u8> {
-    v.into_iter().flat_map(f32::to_le_bytes).collect()
+/// `N` floats of each vertex as bytes.
+fn floats<const N: usize>(d: &Draw, of: impl Fn(&aerugo_sim::ui2d::Vertex) -> [f32; N]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(d.quads.len() * 4 * N * 4);
+    for v in d.quads.iter().flatten() {
+        for f in of(v) {
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+    }
+    out
 }
 
 impl UiRenderer {
@@ -192,17 +199,16 @@ impl UiRenderer {
             Some(img) => Some(self.texture(vfs, renderer, &img.path(lang))?),
             None => None,
         };
-        let verts = d.quads.iter().flatten();
         let mut vertex_buffers = Vec::new();
         for e in &p.inputs {
             if vertex_buffers.iter().any(|v: &VertexBinding| v.slot == e.slot) {
                 continue;
             }
             let (data, stride) = match e.semantic.to_ascii_uppercase().as_str() {
-                "POSITION" => (floats(verts.clone().flat_map(|v| [v.pos[0], v.pos[1], 1.0])), 12),
-                "NORMAL" => (floats(verts.clone().flat_map(|_| [0.0, 0.0, 1.0])), 12),
-                "COLOR" => (floats(verts.clone().flat_map(|v| v.color)), 16),
-                "TEXCOORD" => (floats(verts.clone().flat_map(|v| v.uv)), 8),
+                "POSITION" => (floats(d, |v| [v.pos[0], v.pos[1], 1.0]), 12),
+                "NORMAL" => (floats(d, |_| [0.0, 0.0, 1.0]), 12),
+                "COLOR" => (floats(d, |v| v.color), 16),
+                "TEXCOORD" => (floats(d, |v| v.uv), 8),
                 _ => continue,
             };
             let offset = push_aligned(&mut frame.transient, &data);
@@ -213,10 +219,12 @@ impl UiRenderer {
                 stride,
             });
         }
-        let indices: Vec<u8> = (0..d.quads.len() as u16)
-            .flat_map(|q| [0, 1, 3, 3, 1, 2].map(|k| q * 4 + k))
-            .flat_map(u16::to_le_bytes)
-            .collect();
+        let mut indices = Vec::with_capacity(d.quads.len() * 12);
+        for q in 0..d.quads.len() as u16 {
+            for k in [0, 1, 3, 3, 1, 2] {
+                indices.extend_from_slice(&(q * 4 + k).to_le_bytes());
+            }
+        }
         let index_at = push_aligned(&mut frame.transient, &indices);
         // World flips x and y; the projection maps the HD space (y down) to clip space.
         let world = Mat4::from_diagonal(glam::vec4(-1.0, -1.0, 1.0, 1.0));

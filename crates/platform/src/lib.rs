@@ -146,6 +146,19 @@ pub fn user_dir() -> PathBuf {
         .clone()
 }
 
+/// The folder for what can be made again (translated shaders): the system's for caches (Linux: `$XDG_CACHE_HOME` or
+/// `~/.cache`; Windows: `%LOCALAPPDATA%`), else a folder of the settings'.
+pub fn cache_dir() -> PathBuf {
+    let own = || user_dir().join("cache");
+    if PORTABLE.load(std::sync::atomic::Ordering::Relaxed) {
+        return own();
+    }
+    match dirs::cache_dir().map(|d| d.join(FOLDER)) {
+        Some(d) if writable(&d).is_ok() => d,
+        _ => own(),
+    }
+}
+
 fn choose_dir(system: Option<PathBuf>, beside: PathBuf) -> PathBuf {
     let Some(system) = system else { return beside };
     let dir = system.join(FOLDER);

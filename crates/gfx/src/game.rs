@@ -9,7 +9,6 @@
 //! location; Direct3D's clip space through a viewport of negative height (which keeps Direct3D's winding); the
 //! pixel shader's sample count as specialization constant 0.
 
-use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -18,6 +17,7 @@ use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme};
 
 use crate::context::Context;
+use crate::fast_hash::FastMap;
 use crate::scene::Buffer;
 
 /// First sampler binding in a stage's set.
@@ -394,6 +394,12 @@ impl CardTimes {
     }
 }
 
+/// Whether the times of a frame's parts are asked for (`AERUGO_FRAME_LOG`).
+fn parts_asked() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| std::env::var_os("AERUGO_FRAME_LOG").is_some())
+}
+
 /// The most marks timed in a frame.
 const MARKS: u32 = 64;
 
@@ -605,10 +611,10 @@ struct Program {
     pixel: vk::ShaderModule,
     set_layouts: [vk::DescriptorSetLayout; 2],
     layout: vk::PipelineLayout,
-    bindings: Vec<(Stage, u32, BindingKind)>,
+    bindings: Arc<[(Stage, u32, BindingKind)]>,
     attributes: Vec<VertexAttribute>,
     /// Input slots the vertex shader reads.
-    slots: Vec<u32>,
+    slots: Arc<[u32]>,
 }
 
 #[derive(Debug)]
@@ -632,11 +638,28 @@ struct PipelineKey {
     depth_clip: bool,
     depth: (bool, u32, u8, u8, StencilOps, StencilOps),
     blend: BlendDesc,
-    colors: Vec<vk::Format>,
+    /// (Undefined past the last.)
+    colors: [vk::Format; 8],
     depth_format: vk::Format,
     samples: vk::SampleCountFlags,
     class: vk::PrimitiveTopology,
     sample_mask: u32,
+}
+
+/// What a command buffer has set already (none: nothing yet), so that a draw only sets what changes.
+#[derive(Debug, Default)]
+struct SetState {
+    pipeline: Option<vk::Pipeline>,
+    viewport: Option<[f32; 6]>,
+    scissor: Option<vk::Rect2D>,
+    /// Culling and which side is the front.
+    raster: Option<(u32, bool)>,
+    /// Test, write, comparison, the stencil's reference.
+    depth: Option<(bool, bool, u32, u32)>,
+    blend: Option<[f32; 4]>,
+    topology: Option<vk::PrimitiveTopology>,
+    /// By slot: the buffer, the offset, the stride.
+    vertices: [Option<(vk::Buffer, u64, u32)>; 16],
 }
 
 #[derive(Debug, Default)]
@@ -656,14 +679,19 @@ const FRAME_SETS: u32 = 4096;
 #[derive(Debug, Default)]
 pub(crate) struct GameState {
     card: Option<CardTimes>,
+    /// The card's time for a whole frame is wanted ([`GameState::take_card_ms`]), and the last one's (ms).
+    pub timed: bool,
+    card_ms: Option<f32>,
     clock_period: f64,
-    programs: HashMap<u32, Program>,
-    buffers: HashMap<u32, Buffer>,
-    targets: HashMap<u32, Image>,
+    programs: FastMap<u32, Program>,
+    buffers: FastMap<u32, Buffer>,
+    targets: FastMap<u32, Image>,
+    /// Targets no frame has used yet.
+    unmade: FastMap<u32, TargetDesc>,
     next: u32,
-    pipelines: HashMap<PipelineKey, vk::Pipeline>,
-    samplers: HashMap<SamplerDesc, vk::Sampler>,
-    layouts: HashMap<vk::Image, vk::ImageLayout>,
+    pipelines: FastMap<PipelineKey, vk::Pipeline>,
+    samplers: FastMap<SamplerDesc, vk::Sampler>,
+    layouts: FastMap<vk::Image, vk::ImageLayout>,
     frames: Vec<FrameRes>,
     zero: Option<Buffer>,
     uniform_align: u64,
@@ -762,12 +790,17 @@ impl GameState {
                 pixel,
                 set_layouts,
                 layout,
-                bindings: desc.bindings.clone(),
+                bindings: desc.bindings.as_slice().into(),
                 attributes: desc.attributes.clone(),
-                slots,
+                slots: slots.into(),
             },
         );
         Ok(ProgramHandle(id))
+    }
+
+    /// The card's time for the newest frame that has finished, once (ms; while [`GameState::timed`] is on).
+    pub fn take_card_ms(&mut self) -> Option<f32> {
+        self.card_ms.take()
     }
 
     pub fn create_buffer(&mut self, ctx: &Context, data: &[u8], index: bool) -> Result<BufferHandle> {
@@ -791,6 +824,54 @@ impl GameState {
 
     pub fn create_target(&mut self, ctx: &Context, desc: &TargetDesc) -> Result<TargetHandle> {
         self.init(ctx)?;
+        if vk_format(desc.dxgi_format, self.depth_fallback).is_none() {
+            return Err(anyhow!("render target format {} not supported", desc.dxgi_format));
+        }
+        let id = self.next;
+        self.next += 1;
+        self.unmade.insert(id, *desc);
+        Ok(TargetHandle(id))
+    }
+
+    /// The targets a frame uses are made now, when they are not yet: many are for effects that hardly ever run (the broken
+    /// screen, the blurs, the waves …), and each takes a whole screen's memory.
+    fn make_used_targets(&mut self, ctx: &Context, ops: &[GameOp]) {
+        if self.unmade.is_empty() {
+            return;
+        }
+        let mut used = Vec::new();
+        let of = |t: &TargetRef| if let TargetRef::Target(t) = t { Some(t.0) } else { None };
+        for op in ops {
+            match op {
+                GameOp::SetTargets { colors, depth } => {
+                    used.extend(colors.iter().filter_map(of));
+                    used.extend(depth.map(|d| d.0));
+                }
+                GameOp::ClearColor(t, _) => used.extend(of(t)),
+                GameOp::ClearDepth(t, ..) => used.push(t.0),
+                GameOp::Resolve { src, dst } | GameOp::Copy { src, dst } => {
+                    used.push(src.0);
+                    used.extend(of(dst));
+                }
+                GameOp::Draw(d) => used.extend(d.images.iter().filter_map(|i| match i.2 {
+                    ImageRef::Target(t) => Some(t.0),
+                    ImageRef::Texture(_) => None,
+                })),
+                GameOp::SetScissor(_) | GameOp::Mark(_) => {}
+            }
+        }
+        for id in used {
+            let Some(desc) = self.unmade.remove(&id) else { continue };
+            match self.make_target(ctx, &desc) {
+                Ok(image) => {
+                    self.targets.insert(id, image);
+                }
+                Err(e) => log::error!("a picture of {}x{} is not made: {e:#}", desc.width, desc.height),
+            }
+        }
+    }
+
+    fn make_target(&self, ctx: &Context, desc: &TargetDesc) -> Result<Image> {
         let format = vk_format(desc.dxgi_format, self.depth_fallback)
             .ok_or_else(|| anyhow!("render target format {} not supported", desc.dxgi_format))?;
         let depth = is_depth(format);
@@ -856,15 +937,12 @@ impl GameState {
         let sample_aspect = if depth { vk::ImageAspectFlags::DEPTH } else { vk::ImageAspectFlags::COLOR };
         // SAFETY: as above.
         let sample_view = unsafe { device.create_image_view(&view_info(sample_aspect), None) }?;
-        let id = self.next;
-        self.next += 1;
-        self.targets
-            .insert(id, Image { image, view, sample_view, format, extent, samples, allocation: Some(alloc) });
-        Ok(TargetHandle(id))
+        Ok(Image { image, view, sample_view, format, extent, samples, allocation: Some(alloc) })
     }
 
     /// The device must be idle.
     pub fn destroy_target(&mut self, ctx: &Context, h: TargetHandle) {
+        self.unmade.remove(&h.0);
         if let Some(mut t) = self.targets.remove(&h.0) {
             self.layouts.remove(&t.image);
             // SAFETY: the caller waited for the device.
@@ -999,7 +1077,9 @@ impl GameState {
             .stencil_test_enable(stencil)
             .front(stencil_state(front))
             .back(stencil_state(back));
-        let blends: Vec<_> = (0..key.colors.len())
+        let count = key.colors.iter().take_while(|&&f| f != vk::Format::UNDEFINED).count();
+        let colors = &key.colors[..count];
+        let blends: Vec<_> = (0..count)
             .map(|i| {
                 let t = if key.blend.independent { key.blend.targets[i] } else { key.blend.targets[0] };
                 vk::PipelineColorBlendAttachmentState::default()
@@ -1030,7 +1110,7 @@ impl GameState {
         ];
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
         let mut rendering = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(&key.colors)
+            .color_attachment_formats(colors)
             .depth_attachment_format(key.depth_format)
             .stencil_attachment_format(if has_stencil(key.depth_format) {
                 key.depth_format
@@ -1049,9 +1129,13 @@ impl GameState {
             .dynamic_state(&dynamic)
             .layout(prog.layout)
             .push_next(&mut rendering);
+        let started = std::time::Instant::now();
         // SAFETY: all referenced objects are valid for the call.
         let p = unsafe { ctx.device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) }
             .map_err(|(_, e)| e)?[0];
+        if std::env::var_os("AERUGO_FRAME_LOG").is_some() {
+            log::info!("pipeline made in {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
+        }
         self.pipelines.insert(key.clone(), p);
         Ok(p)
     }
@@ -1207,8 +1291,7 @@ impl GameState {
         cmd: vk::CommandBuffer,
         frame: usize,
     ) -> Result<Option<vk::QueryPool>> {
-        static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ASKED.get_or_init(|| std::env::var_os("AERUGO_FRAME_LOG").is_some()) {
+        if !self.timed && !parts_asked() {
             return Ok(None);
         }
         let device = &ctx.device;
@@ -1227,7 +1310,11 @@ impl GameState {
             };
             if read.is_ok() {
                 let names = std::mem::take(&mut res.marks);
-                self.card.get_or_insert_default().add(&names, &times, self.clock_period);
+                let whole = times[times.len() - 1].saturating_sub(times[0]);
+                self.card_ms = Some((whole as f64 * self.clock_period / 1e6) as f32);
+                if parts_asked() {
+                    self.card.get_or_insert_default().add(&names, &times, self.clock_period);
+                }
             }
         }
         // SAFETY: outside any rendering.
@@ -1245,6 +1332,7 @@ impl GameState {
     ) -> Result<bool> {
         let Some(game) = self.pending.take() else { return Ok(false) };
         self.init(ctx)?;
+        self.make_used_targets(ctx, &game.ops);
         let align = self.uniform_align;
         let uniform_bytes: u64 = game
             .ops
@@ -1275,6 +1363,13 @@ impl GameState {
         let mut depth_target: Option<TargetHandle> = None;
         let mut scissor: Option<[u32; 4]> = None;
         let mut rendering = false;
+        // What is set in the command buffer already, and the lists each draw fills.
+        let mut set = SetState::default();
+        let mut last_pipeline: Option<(PipelineKey, vk::Pipeline)> = None;
+        let mut buffer_infos: Vec<vk::DescriptorBufferInfo> = Vec::new();
+        let mut image_infos: Vec<vk::DescriptorImageInfo> = Vec::new();
+        let mut writes_meta: Vec<(vk::DescriptorSet, u32, vk::DescriptorType, usize)> = Vec::new();
+        let mut color_info = Vec::with_capacity(8);
         let end = |rendering: &mut bool| {
             if *rendering {
                 // SAFETY: a rendering instance begun below is active.
@@ -1286,7 +1381,8 @@ impl GameState {
             match op {
                 GameOp::SetScissor(rect) => scissor = *rect,
                 GameOp::Mark(name) => {
-                    if clocks.is_some() {
+                    // (For the whole alone the first one does: each cuts the card's work in two.)
+                    if clocks.is_some() && (parts_asked() || marks.is_empty()) {
                         end(&mut rendering);
                         mark(&mut marks, Some(name));
                     }
@@ -1431,11 +1527,15 @@ impl GameState {
                             );
                         }
                     }
-                    let mut color_info = Vec::new();
+                    color_info.clear();
                     for &c in &colors {
                         if let Some(t) = self.target_of(c, out) {
                             color_info.push(t);
                         }
+                    }
+                    // (One of its targets could not be made: said when it was tried.)
+                    if color_info.len() < colors.len() {
+                        continue;
                     }
                     let depth_info = depth_target.and_then(|d| self.target_of(TargetRef::Target(d), out));
                     let extent =
@@ -1525,13 +1625,22 @@ impl GameState {
                             st.depth.back,
                         ),
                         blend: st.blend,
-                        colors: color_info.iter().map(|t| t.2).collect(),
+                        colors: std::array::from_fn(|i| {
+                            color_info.get(i).map_or(vk::Format::UNDEFINED, |t| t.2)
+                        }),
                         depth_format: depth_info.as_ref().map_or(vk::Format::UNDEFINED, |t| t.2),
                         samples,
                         class,
                         sample_mask: draw.sample_mask,
                     };
-                    let pipeline = self.pipeline(ctx, &key)?;
+                    let pipeline = match &last_pipeline {
+                        Some((k, p)) if *k == key => *p,
+                        _ => {
+                            let p = self.pipeline(ctx, &key)?;
+                            last_pipeline = Some((key, p));
+                            p
+                        }
+                    };
                     // Descriptor sets: constant buffers from the frame's uniform buffer, samplers, images.
                     let pool = self.frames[frame].pool;
                     // SAFETY: valid pool and layouts.
@@ -1545,13 +1654,13 @@ impl GameState {
                     .context("too many game draws in a frame")?;
                     let uniform_buffer =
                         self.frames[frame].uniforms.as_ref().map(|b| b.buffer).unwrap_or_default();
-                    let mut buffer_infos = Vec::new();
-                    let mut image_infos = Vec::new();
-                    let mut writes_meta = Vec::new();
+                    buffer_infos.clear();
+                    image_infos.clear();
+                    writes_meta.clear();
                     // A draw whose program samples a texture nothing binds cannot be recorded: a gap in what the
                     // port supplies, reported as an error (once per program).
                     let mut skip = false;
-                    for &(stage, binding, kind) in &bindings {
+                    for &(stage, binding, kind) in bindings.iter() {
                         let set = sets[stage.set()];
                         match kind {
                             BindingKind::ConstantBuffer => {
@@ -1646,7 +1755,9 @@ impl GameState {
                     // SAFETY: a rendering instance is active; every handle belongs to this device.
                     unsafe {
                         device.update_descriptor_sets(&writes, &[]);
-                        device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                        if set.pipeline.replace(pipeline) != Some(pipeline) {
+                            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                        }
                         device.cmd_bind_descriptor_sets(
                             cmd,
                             vk::PipelineBindPoint::GRAPHICS,
@@ -1656,58 +1767,64 @@ impl GameState {
                             &[],
                         );
                         // Direct3D's viewport, flipped (negative height) so its clip space and winding hold.
-                        device.cmd_set_viewport(
-                            cmd,
-                            0,
-                            &[vk::Viewport {
-                                x: v[0],
-                                y: v[1] + v[3],
-                                width: v[2],
-                                height: -v[3],
-                                min_depth: v[4],
-                                max_depth: v[5],
-                            }],
-                        );
-                        device.cmd_set_scissor(
-                            cmd,
-                            0,
-                            &[scissor_rect(scissor.filter(|_| st.raster.scissor), extent)],
-                        );
-                        device.cmd_set_cull_mode(
-                            cmd,
-                            match st.raster.cull {
-                                2 => vk::CullModeFlags::FRONT,
-                                3 => vk::CullModeFlags::BACK,
-                                _ => vk::CullModeFlags::NONE,
-                            },
-                        );
-                        device.cmd_set_front_face(
-                            cmd,
-                            if st.raster.front_ccw {
-                                vk::FrontFace::COUNTER_CLOCKWISE
-                            } else {
-                                vk::FrontFace::CLOCKWISE
-                            },
-                        );
+                        if set.viewport.replace(v) != Some(v) {
+                            device.cmd_set_viewport(
+                                cmd,
+                                0,
+                                &[vk::Viewport {
+                                    x: v[0],
+                                    y: v[1] + v[3],
+                                    width: v[2],
+                                    height: -v[3],
+                                    min_depth: v[4],
+                                    max_depth: v[5],
+                                }],
+                            );
+                        }
+                        let cut = scissor_rect(scissor.filter(|_| st.raster.scissor), extent);
+                        if set.scissor.replace(cut) != Some(cut) {
+                            device.cmd_set_scissor(cmd, 0, &[cut]);
+                        }
+                        let raster = (st.raster.cull, st.raster.front_ccw);
+                        if set.raster.replace(raster) != Some(raster) {
+                            device.cmd_set_cull_mode(
+                                cmd,
+                                match st.raster.cull {
+                                    2 => vk::CullModeFlags::FRONT,
+                                    3 => vk::CullModeFlags::BACK,
+                                    _ => vk::CullModeFlags::NONE,
+                                },
+                            );
+                            device.cmd_set_front_face(
+                                cmd,
+                                if st.raster.front_ccw {
+                                    vk::FrontFace::COUNTER_CLOCKWISE
+                                } else {
+                                    vk::FrontFace::CLOCKWISE
+                                },
+                            );
+                        }
                         let depth_on = st.depth.enable && depth_info.is_some();
-                        device.cmd_set_depth_test_enable(cmd, depth_on);
-                        device.cmd_set_depth_write_enable(cmd, depth_on && st.depth.write);
-                        device.cmd_set_depth_compare_op(cmd, compare(st.depth.func));
-                        device.cmd_set_stencil_reference(
-                            cmd,
-                            vk::StencilFaceFlags::FRONT_AND_BACK,
-                            draw.stencil_ref,
-                        );
-                        device.cmd_set_blend_constants(cmd, &draw.blend_factor);
-                        device.cmd_set_primitive_topology(cmd, exact);
-                        device.cmd_set_primitive_restart_enable(
-                            cmd,
-                            matches!(
+                        let depth = (depth_on, depth_on && st.depth.write, st.depth.func, draw.stencil_ref);
+                        if set.depth.replace(depth) != Some(depth) {
+                            device.cmd_set_depth_test_enable(cmd, depth.0);
+                            device.cmd_set_depth_write_enable(cmd, depth.1);
+                            device.cmd_set_depth_compare_op(cmd, compare(depth.2));
+                            let both = vk::StencilFaceFlags::FRONT_AND_BACK;
+                            device.cmd_set_stencil_reference(cmd, both, depth.3);
+                        }
+                        if set.blend.replace(draw.blend_factor) != Some(draw.blend_factor) {
+                            device.cmd_set_blend_constants(cmd, &draw.blend_factor);
+                        }
+                        if set.topology.replace(exact) != Some(exact) {
+                            device.cmd_set_primitive_topology(cmd, exact);
+                            let strip = matches!(
                                 exact,
                                 vk::PrimitiveTopology::TRIANGLE_STRIP | vk::PrimitiveTopology::LINE_STRIP
-                            ),
-                        );
-                        for &slot in &slots {
+                            );
+                            device.cmd_set_primitive_restart_enable(cmd, strip);
+                        }
+                        for &slot in slots.iter() {
                             let vb = draw.vertex_buffers.iter().find(|b| b.slot == slot);
                             let (buffer, offset, stride) = match vb.and_then(|b| {
                                 let buffer = if b.buffer == BufferHandle::TRANSIENT {
@@ -1721,6 +1838,14 @@ impl GameState {
                                 // An unbound slot reads zeros, as in Direct3D 11.
                                 None => (zero, 0, 0),
                             };
+                            let bound = (buffer, offset, stride);
+                            if set
+                                .vertices
+                                .get_mut(slot as usize)
+                                .is_some_and(|b| b.replace(bound) == Some(bound))
+                            {
+                                continue;
+                            }
                             device.cmd_bind_vertex_buffers2(
                                 cmd,
                                 slot,

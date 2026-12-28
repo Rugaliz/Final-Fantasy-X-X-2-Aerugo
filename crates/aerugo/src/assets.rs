@@ -139,6 +139,9 @@ pub fn read_texture(vfs: &Vfs, path: &str) -> Result<(TextureData, Texture), Str
     Ok((TextureData::Cluster(cluster), t))
 }
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+
 use aerugo_formats::Game;
 use aerugo_formats::effect::{self, Effect};
 use aerugo_formats::mesh::{self, Model};
@@ -152,11 +155,26 @@ pub fn game_of_path(path: &str) -> Game {
     if path.to_ascii_lowercase().starts_with("ffx-2_data") { Game::Ffx2 } else { Game::Ffx }
 }
 
-/// Read an effect cluster by its asset id.
-pub fn load_effect(vfs: &Vfs, game: Game, id: &str) -> Option<Effect> {
-    let path = effect::effect_cluster_path(game, id)?;
-    let cluster = Cluster::parse(vfs.read(&path).ok()?).ok()?;
-    effect::read_effect(&cluster)
+/// An effect cluster by its asset id.
+pub fn load_effect(vfs: &Vfs, game: Game, id: &str) -> Option<Arc<Effect>> {
+    effect_at(vfs, &effect::effect_cluster_path(game, id)?)
+}
+
+/// The effect cluster at a path: read once and shared from then on, by the models' readers and the draws, each of which
+/// asks for it again and again.
+pub fn effect_at(vfs: &Vfs, path: &str) -> Option<Arc<Effect>> {
+    type Cell = Arc<OnceLock<Option<Arc<Effect>>>>;
+    static READ: LazyLock<Mutex<HashMap<String, Cell>>> = LazyLock::new(Default::default);
+    let cell = {
+        let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+        read.entry(path.to_owned()).or_default().clone()
+    };
+    // (Not under the map's lock: several are read side by side, each by one.)
+    cell.get_or_init(|| {
+        let cluster = Cluster::parse(vfs.read(path).ok()?).ok()?;
+        effect::read_effect(&cluster).map(Arc::new)
+    })
+    .clone()
 }
 
 /// A model's data for viewers and game logic (no GPU work): the parsed model, its bounds after each instance's

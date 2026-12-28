@@ -31,6 +31,7 @@ aerugo-video.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 env_logger.workspace = true
+flate2.workspace = true
 glam.workspace = true
 log.workspace = true
 png.workspace = true

@@ -13,8 +13,15 @@ use anyhow::{Result, anyhow};
 
 use crate::mixer::{Mixer, Sound, VoiceId, VoiceParams, Volumes};
 
-/// Output rate the mixer runs at; SDL converts to the device.
-pub const RATE: u32 = 48_000;
+/// The rate the mixer runs at when the device does not say its own.
+const RATE: u32 = 48_000;
+
+/// The device's own rate, so that sounds are resampled once, by us, and not again on their way out. (Not past 96 kHz:
+/// nothing in the game goes that high, and every step costs a weak processor.)
+fn device_rate(audio: &aerugo_platform::sdl3::AudioSubsystem) -> u32 {
+    let own = audio.default_playback_device().format().ok().and_then(|(spec, _)| spec.freq);
+    own.and_then(|f| u32::try_from(f).ok()).filter(|f| (44_100..=96_000).contains(f)).unwrap_or(RATE)
+}
 
 enum Command {
     Play(VoiceId, Sound, VoiceParams),
@@ -80,16 +87,17 @@ impl std::fmt::Debug for AudioOutput {
 impl AudioOutput {
     pub fn open(sdl: &Sdl) -> Result<AudioOutput> {
         let audio = sdl.audio().map_err(|e| anyhow!("SDL audio: {e}"))?;
+        let rate = device_rate(&audio);
         let spec =
-            AudioSpec { freq: Some(RATE as i32), channels: Some(2), format: Some(AudioFormat::f32_sys()) };
+            AudioSpec { freq: Some(rate as i32), channels: Some(2), format: Some(AudioFormat::f32_sys()) };
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let callback =
-            Callback { mixer: Mixer::new(RATE), commands: rx, status: status.clone(), buffer: Vec::new() };
+            Callback { mixer: Mixer::new(rate), commands: rx, status: status.clone(), buffer: Vec::new() };
         let stream =
             audio.open_playback_stream(&spec, callback).map_err(|e| anyhow!("opening audio output: {e}"))?;
         stream.resume().map_err(|e| anyhow!("starting audio output: {e}"))?;
-        log::info!("audio output open: {RATE} Hz stereo float");
+        log::info!("audio output open: {rate} Hz stereo float");
         Ok(AudioOutput { _stream: stream, commands: tx, next: AtomicU64::new(1), status })
     }
 

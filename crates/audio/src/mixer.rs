@@ -1,6 +1,7 @@
 //! The mixer: voices playing sounds at any rate, mixed in 32-bit float to stereo at the device rate, then
 //! through a peak limiter.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::resample::SincTable;
@@ -128,9 +129,10 @@ struct Voice {
     ramp: Ramp,
     /// Stopped: it goes silent, then it is gone.
     ending: bool,
-    /// Kernel for this voice's rate ratio (shared table unless it downsamples).
-    table: Option<Arc<SincTable>>,
 }
+
+/// The cutoffs a kernel is made for, in parts of the source's own highest frequency.
+const CUTOFFS: u32 = 64;
 
 /// Frames a voice's volume takes to a new value (some 10 ms: the game sets volumes 30 times a second, and a step
 /// in the middle of a wave is a click), and those it takes to silence when it stops or pauses.
@@ -243,8 +245,11 @@ pub struct Mixer {
     rate: u32,
     voices: Vec<Voice>,
     streams: Vec<StreamVoice>,
-    table: Arc<SincTable>,
+    /// The kernels by their cutoff in parts of [`CUTOFFS`] (a sound played faster than the output takes its own).
+    tables: HashMap<u32, Arc<SincTable>>,
     pub volumes: Volumes,
+    /// The master volume on its way to its setting.
+    master: Option<f32>,
     limiter: Limiter,
     /// Peak of the last block before the limiter, for meters.
     pub last_peak: f32,
@@ -256,8 +261,9 @@ impl Mixer {
             rate: rate.max(1),
             voices: Vec::new(),
             streams: Vec::new(),
-            table: Arc::new(SincTable::new(1.0)),
+            tables: HashMap::from([(CUTOFFS, Arc::new(SincTable::new(1.0)))]),
             volumes: Volumes::default(),
+            master: None,
             limiter: Limiter::new(rate.max(1)),
             last_peak: 0.0,
         }
@@ -268,9 +274,6 @@ impl Mixer {
     }
 
     pub fn play(&mut self, id: VoiceId, sound: Sound, params: VoiceParams) {
-        let step = f64::from(sound.rate) / f64::from(self.rate) * f64::from(params.pitch.max(0.01));
-        // Downsampling needs a lower cutoff to avoid aliasing.
-        let table = (step > 1.0).then(|| Arc::new(SincTable::new((1.0 / step) as f32 * 0.95)));
         self.voices.push(Voice {
             id,
             sound,
@@ -279,8 +282,15 @@ impl Mixer {
             looped: false,
             ramp: Ramp::default(),
             ending: false,
-            table,
         });
+    }
+
+    /// The kernel for a sound that goes `step` of its frames a frame of ours: downsampling needs a lower cutoff to avoid
+    /// aliasing. (Its pitch may change while it plays.)
+    fn table(&mut self, step: f64) -> Arc<SincTable> {
+        let cutoff = if step > 1.0 { (0.95 / step * f64::from(CUTOFFS)) as u32 } else { CUTOFFS };
+        let made = || Arc::new(SincTable::new(cutoff.max(1) as f32 / CUTOFFS as f32));
+        self.tables.entry(cutoff).or_insert_with(made).clone()
     }
 
     /// Play a stream; samples are pulled from `shared` as needed.
@@ -343,7 +353,10 @@ impl Mixer {
         let frames = out.len() / 2;
         let rate = f64::from(self.rate);
         let mut finished = Vec::new();
-        for v in &mut self.voices {
+        let step = |v: &Voice| f64::from(v.sound.rate) / rate * f64::from(v.params.pitch.max(0.01));
+        let steps: Vec<f64> = self.voices.iter().map(step).collect();
+        let tables: Vec<Arc<SincTable>> = steps.iter().map(|&s| self.table(s)).collect();
+        for ((v, step), table) in self.voices.iter_mut().zip(steps).zip(&tables) {
             let silent = v.params.paused || v.ending;
             if silent && (!v.ramp.started || v.ramp.silent()) {
                 if v.ending {
@@ -353,8 +366,6 @@ impl Mixer {
             }
             let ch = v.sound.channels as usize;
             let n = v.sound.frames() as i64;
-            let step = f64::from(v.sound.rate) / rate * f64::from(v.params.pitch.max(0.01));
-            let table = v.table.as_deref().unwrap_or(&self.table);
             let loop_range = if v.params.looping {
                 v.sound.looping.map(|(a, b)| (i64::from(a), i64::from(b).min(n - 1))).filter(|&(a, b)| b > a)
             } else {
@@ -388,15 +399,16 @@ impl Mixer {
                     finished.push(v.id);
                     break;
                 }
-                let (l, r) = if ch == 1 {
-                    let s = table.interpolate(v.pos, |i| fetch(i, 0, looped));
-                    (s, s)
-                } else {
-                    (
-                        table.interpolate(v.pos, |i| fetch(i, 0, looped)),
-                        table.interpolate(v.pos, |i| fetch(i, 1, looped)),
-                    )
+                // (Well inside of the sound and its loop nothing has to be looked up.)
+                let edge = crate::resample::HALF_TAPS as f64;
+                let plain =
+                    loop_range.is_none_or(|(a, b)| v.pos >= a as f64 + edge && v.pos + edge < b as f64);
+                let at = |c: usize| {
+                    let quick = if plain { table.interpolate_within(v.pos, samples, ch, c) } else { None };
+                    quick.unwrap_or_else(|| table.interpolate(v.pos, |i| fetch(i, c, looped)))
                 };
+                let l = at(0);
+                let r = if ch == 1 { l } else { at(1) };
                 let [gl, gr] = v.ramp.next();
                 out[2 * f] += l * gl;
                 out[2 * f + 1] += r * gr;
@@ -413,8 +425,12 @@ impl Mixer {
         self.voices.retain(|v| !finished.contains(&v.id));
         self.render_streams(out);
         let mut peak = 0.0f32;
+        let glide = 1.0 - (-1.0 / (0.005 * self.rate as f32)).exp();
         for frame in out.chunks_exact_mut(2) {
-            let mut fr = [frame[0] * self.volumes.master, frame[1] * self.volumes.master];
+            // (Towards its setting over some 10 ms: a slider's steps would click.)
+            let master = self.master.get_or_insert(self.volumes.master);
+            *master += (self.volumes.master - *master) * glide;
+            let mut fr = [frame[0] * *master, frame[1] * *master];
             peak = peak.max(fr[0].abs()).max(fr[1].abs());
             self.limiter.process(&mut fr);
             frame.copy_from_slice(&fr);
@@ -428,9 +444,10 @@ impl Mixer {
         let frames = out.len() / 2;
         let rate = f64::from(self.rate);
         let half = crate::resample::HALF_TAPS as i64;
-        let table = &self.table;
+        let steps: Vec<f64> = self.streams.iter().map(|s| f64::from(s.rate) / rate).collect();
+        let tables: Vec<Arc<SincTable>> = steps.iter().map(|&s| self.table(s)).collect();
         let mut ended = Vec::new();
-        for s in &mut self.streams {
+        for ((s, step), table) in self.streams.iter_mut().zip(steps).zip(&tables) {
             let silent = s.paused || s.ending;
             if silent && (!s.ramp.started || s.ramp.silent()) {
                 if s.ending {
@@ -443,7 +460,6 @@ impl Mixer {
                 false => s.ramp.toward([s.gain; 2], RAMP),
             }
             let ch = s.channels;
-            let step = f64::from(s.rate) / rate;
             let need_frames = (s.pos + step * frames as f64).ceil() as i64 + half + 1 - s.base;
             let finished = {
                 let Ok(mut shared) = s.shared.lock() else { continue };
@@ -468,8 +484,12 @@ impl Mixer {
                 if (s.pos as i64) + half >= s.base + available && !finished {
                     break;
                 }
-                let l = table.interpolate(s.pos, |i| fetch(i, 0));
-                let r = if ch > 1 { table.interpolate(s.pos, |i| fetch(i, 1)) } else { l };
+                let at = |c: usize| {
+                    let quick = table.interpolate_within(s.pos - base as f64, buf, ch, c);
+                    quick.unwrap_or_else(|| table.interpolate(s.pos, |i| fetch(i, c)))
+                };
+                let l = at(0);
+                let r = if ch > 1 { at(1) } else { l };
                 let [gl, gr] = s.ramp.next();
                 out[2 * f] += l * gl;
                 out[2 * f + 1] += r * gr;
@@ -637,6 +657,38 @@ mod tests {
         let worst =
             (200..48000 - late).map(|k| (out[2 * (k + late)] - wave(k as f32 * 44100.0 / 48000.0)).abs());
         assert!(worst.fold(0.0f32, f32::max) < 0.005);
+    }
+
+    /// A sound whose pitch goes up while it plays is not left with a kernel that lets what the output cannot hold through.
+    #[test]
+    fn a_rising_pitch_does_not_alias() {
+        let mut m = Mixer::new(48000);
+        // 15 kHz played twice as fast would be 30 kHz: more than the output has, so nothing is left of it.
+        let mut params = VoiceParams { pan: -1.0, ..VoiceParams::default() };
+        m.play(VoiceId(1), tone(48000, 15_000.0, 1.0, 0.8), params);
+        let mut out = vec![0.0; 2 * 4800];
+        m.render(&mut out);
+        let loud = |o: &[f32]| o.iter().fold(0.0f32, |a, &b| a.max(b.abs()));
+        assert!(loud(&out[4800..]) > 0.7);
+        params.pitch = 2.0;
+        m.set_params(VoiceId(1), params);
+        m.render(&mut out);
+        assert!(loud(&out[4800..]) < 0.01, "{}", loud(&out[4800..]));
+    }
+
+    /// The master volume's steps do not click.
+    #[test]
+    fn the_master_volume_glides() {
+        let mut m = Mixer::new(48000);
+        m.play(VoiceId(1), tone(48000, 100.0, 2.0, 0.8), VoiceParams { pan: -1.0, ..VoiceParams::default() });
+        let mut all = Vec::new();
+        for master in [1.0, 0.3, 0.9, 0.0, 0.6] {
+            m.volumes.master = master;
+            let mut out = vec![0.0; 2 * 3000];
+            m.render(&mut out);
+            all.extend(out);
+        }
+        assert!(step(&all[2 * (Limiter::AHEAD + 3)..]) < 0.008, "{}", step(&all[2 * (Limiter::AHEAD + 3)..]));
     }
 
     #[test]

@@ -63,7 +63,10 @@ The executable is `final_fantasy_x_x-2_aerugo`. `scripts/package.sh` makes a cle
 `dist/` (and, given the game folder, copies it there: started from the game folder it finds the game by itself).
 
 In the launcher, **Final Fantasy X** opens the title screen, where you start a new game or load a save (or start a
-new game right away with `cargo run --release -- --new-game`).
+new game right away with `cargo run --release -- --new-game`). Its picture and logo come from your own copy of the
+game. The settings open in the same window; the game's own Esc menu (System setting) has the same ones, and a change
+in one is a change in the other. The first start picks settings that suit your graphics card; with **3D resolution**
+on Automatic the picture gets as fine as the card can draw 60 times a second.
 
 Keys on the game screen are the original PC version's defaults: **arrows** move (Shift: walk), **C** or
 **Enter** confirm and talk, **X** or **Backspace** cancel, **V** the menu (triangle), **Z** square, **S / D**
@@ -89,8 +92,11 @@ The asset viewer shows Japanese, Chinese and Korean text with a system font (Not
 standard CJK fonts on Windows); nothing is bundled.
 
 Keys: **F3** debug panel, **F11** or **Alt+Enter** fullscreen, **Esc** back to the launcher.
-Settings are stored in `settings.toml` in your config folder (`~/.config/aerugo` on Linux,
-`%APPDATA%\aerugo` on Windows), or in `aerugo-portable/` with `--portable`.
+Settings and saves are stored in your user folder for them: `~/.config/ffx_x-2_aerugo` on Linux (or under
+`$XDG_CONFIG_HOME`), `%APPDATA%\ffx_x-2_aerugo` on Windows. If that cannot be written, or with `--portable`, they go to
+`aerugo-portable/` next to the executable. (What an earlier version kept in `aerugo` is copied over the first time; the old
+folder is left as it was.) Translated shaders are kept in the folder for caches (`~/.cache/ffx_x-2_aerugo`,
+`%LOCALAPPDATA%\ffx_x-2_aerugo`) and may be deleted at any time.
 
 ## License
 

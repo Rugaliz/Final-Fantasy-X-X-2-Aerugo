@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use aerugo_formats::effect::{self, effect_cluster_path};
+use aerugo_formats::effect::effect_cluster_path;
 use aerugo_formats::mesh::{self, Material, Model, SamplerState, Segment};
 use aerugo_formats::phyre::Cluster;
 use aerugo_gfx::Renderer;
@@ -89,6 +89,8 @@ pub struct PreparedModel {
     skeletons: Vec<Option<aerugo_formats::skeleton::Skeleton>>,
     /// The textures the model's asset header lists, by archive path (see [`PreparedModel::asset_textures`]).
     asset_textures: Vec<(String, Result<PreparedTexture, String>)>,
+    /// The materials' textures made already ([`PreparedModel::upload_one`]).
+    made: HashMap<String, Option<TextureHandle>>,
 }
 
 impl PreparedModel {
@@ -105,15 +107,9 @@ impl PreparedModel {
                 && class == "PEffectVariant"
                 && let Some(p) = aerugo_formats::effect::effect_cluster_path(game, &id)
             {
-                match vfs.read(&p) {
-                    Ok(d) => {
-                        let effect =
-                            Cluster::parse(d).ok().and_then(|c| aerugo_formats::effect::read_effect(&c));
-                        if let Some(e) = effect {
-                            super::translations::ahead(&e);
-                        }
-                    }
-                    Err(e) => log::error!("GAP: {path} imports {id}, which does not load: {e}"),
+                match crate::assets::effect_at(vfs, &p) {
+                    Some(e) => super::translations::ahead(&e),
+                    None => log::error!("GAP: {path} imports {id}, which does not load"),
                 }
             }
         }
@@ -136,7 +132,16 @@ impl PreparedModel {
             );
         }
         let asset_textures = asset_files(vfs, path);
-        Ok(PreparedModel { path: path.to_owned(), game, cluster, model, textures, skeletons, asset_textures })
+        Ok(PreparedModel {
+            path: path.to_owned(),
+            game,
+            cluster,
+            model,
+            textures,
+            skeletons,
+            asset_textures,
+            made: HashMap::new(),
+        })
     }
 
     /// The textures the model's asset header lists, read and parsed (to upload into the run-time texture cache).
@@ -144,9 +149,38 @@ impl PreparedModel {
         std::mem::take(&mut self.asset_textures)
     }
 
+    /// Upload one more of the materials' textures ahead of the rest; false when all are.
+    pub fn upload_one(&mut self, renderer: &mut Renderer) -> bool {
+        let Some((asset, read)) = self.textures.pop() else { return false };
+        let h = read.and_then(|t| t.upload(renderer)).map_err(|e| log::warn!("{e}")).ok();
+        self.made.insert(asset, h);
+        true
+    }
+
+    /// Give back the asset header's textures that are still to upload.
+    pub fn return_asset_textures(&mut self, left: Vec<(String, Result<PreparedTexture, String>)>) {
+        self.asset_textures.extend(left);
+    }
+
+    /// The effects of its materials.
+    pub fn effects(&self) -> impl Iterator<Item = &str> {
+        self.model.meshes.iter().flat_map(|m| &m.materials).map(|m| m.effect.as_str())
+    }
+
+    pub fn game(&self) -> aerugo_formats::Game {
+        self.game
+    }
+
+    /// Let go of the textures made, when it is not to be drawn after all.
+    pub fn discard(self, renderer: &mut Renderer) {
+        for h in self.made.into_values().flatten() {
+            renderer.destroy_texture(h);
+        }
+    }
+
     /// Upload the vertex streams, the indices and the textures (the render thread).
     pub fn upload(self, renderer: &mut Renderer) -> Result<GameModel, String> {
-        let PreparedModel { path, game, cluster, model, textures: prepared, skeletons, .. } = self;
+        let PreparedModel { path, game, cluster, model, textures: prepared, skeletons, made, .. } = self;
         let vb = cluster.vertex_buffer();
         let ib = cluster.index_buffer();
         let mut buffers = Vec::new();
@@ -182,7 +216,7 @@ impl PreparedModel {
             segments.sort_by_key(|s| m.segments[s.source].render_order);
             meshes.push(GpuMesh { source: mi, segments, skeleton });
         }
-        let mut textures: HashMap<String, Option<TextureHandle>> = HashMap::new();
+        let mut textures = made;
         for (asset, read) in prepared {
             let h = read.and_then(|t| t.upload(renderer)).map_err(|e| log::warn!("{e}")).ok();
             textures.insert(asset, h);
@@ -193,7 +227,7 @@ impl PreparedModel {
 
 /// The files the model's asset header lists (`<dir>/<name>.ahwin32` beside its `mdl` folder: the textures,
 /// texture swaps, effect textures, shaders), read with the asset as the remaster's loader does: the textures
-/// parsed for the run-time texture cache, the rest read (one that does not load is a gap).
+/// parsed for the run-time texture cache, the rest looked for (one that is not there is a gap).
 fn asset_files(vfs: &Vfs, model: &str) -> Vec<(String, Result<PreparedTexture, String>)> {
     let Some((dir, _)) = model.rsplit_once("/mdl/") else { return Vec::new() };
     let Some(name) = dir.rsplit('/').next() else { return Vec::new() };
@@ -205,8 +239,8 @@ fn asset_files(vfs: &Vfs, model: &str) -> Vec<(String, Result<PreparedTexture, S
         if f.ends_with(".dds.phyre") {
             let read = PreparedTexture::read(vfs, &f).map_err(|e| format!("{header} lists {f}: {e}"));
             textures.push((f, read));
-        } else if f != model && vfs.read(&f).is_err() {
-            log::error!("GAP: {header} lists {f}, which does not load");
+        } else if f != model && !vfs.exists(&f) {
+            log::error!("GAP: {header} lists {f}, which is not there");
         }
     }
     textures
@@ -607,11 +641,7 @@ impl Programs {
 
     pub fn has_pass(&mut self, vfs: &Vfs, cluster: &str, pass: &str, shader: usize, index: usize) -> bool {
         if !self.shapes.contains_key(cluster) {
-            let shape = vfs
-                .read(cluster)
-                .ok()
-                .and_then(|d| Cluster::parse(d).ok())
-                .and_then(|c| effect::read_effect(&c))
+            let shape = crate::assets::effect_at(vfs, cluster)
                 .map(|e| {
                     e.scene_passes
                         .iter()

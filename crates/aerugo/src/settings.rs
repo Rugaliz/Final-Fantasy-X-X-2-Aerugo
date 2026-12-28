@@ -68,8 +68,10 @@ pub struct GraphicsSettings {
     /// The picture kept with more than 8 bits a colour and shown with 10 where the screen takes them (from the next
     /// start).
     pub deep_colour: bool,
-    /// The 3D picture's size in percent of the window's.
+    /// The 3D picture's size in percent of the window's, and whether it goes by what the card can do instead
+    /// ([`crate::auto_scale`]).
     pub render_scale: u32,
+    pub auto_scale: bool,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
     /// The remaster's texture quality: 0 high, 1 medium, 2 low.
@@ -216,6 +218,7 @@ impl Default for GraphicsSettings {
             smooth_motion: true,
             deep_colour: true,
             render_scale: 100,
+            auto_scale: false,
             wide_bars: false,
             texture_quality: 0,
             texture_enlarge: 1,
@@ -225,7 +228,8 @@ impl Default for GraphicsSettings {
     }
 }
 
-/// Sets of the quality settings. The first three are the remaster's own presets.
+/// Sets of the quality settings. The first three are the remaster's own presets, with Aerugo's texture enlargement where
+/// there is memory for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
     Low,
@@ -242,12 +246,13 @@ impl GraphicsSettings {
     /// These settings with a preset's quality: the remaster's own three (b7cbb8: the settings words 11 to 18,
     /// the colour correction on in each), and Best, High with 16× filtering.
     pub fn with_preset(&self, p: Preset) -> GraphicsSettings {
-        let (texture_quality, anisotropy, shadow, msaa, (smaa, fxaa), sharpen, hdao) = match p {
-            Preset::Low => (2, 0, 0, 1, (0, false), false, 0),
-            Preset::Medium => (1, 2, 3, 2, (0, true), true, 1),
-            Preset::High => (0, 4, 1, 8, (4, false), true, 3),
-            Preset::Best => (0, 16, 1, 8, (4, false), true, 3),
-        };
+        let (texture_quality, anisotropy, shadow, msaa, (smaa, fxaa), sharpen, hdao, texture_enlarge) =
+            match p {
+                Preset::Low => (2, 0, 0, 1, (0, false), false, 0, 0),
+                Preset::Medium => (1, 2, 3, 2, (0, true), true, 1, 0),
+                Preset::High => (0, 4, 1, 8, (4, false), true, 3, 1),
+                Preset::Best => (0, 16, 1, 8, (4, false), true, 3, 1),
+            };
         GraphicsSettings {
             texture_quality,
             anisotropy,
@@ -257,9 +262,23 @@ impl GraphicsSettings {
             fxaa,
             sharpen,
             hdao,
+            texture_enlarge,
             color_correction: true,
             ..self.clone()
         }
+    }
+
+    /// The settings for a graphics card seen for the first time: the remaster's highest for one with room to spare; less, and
+    /// a 3D resolution that goes by what the card can do, for a small one or one that is part of the processor.
+    pub fn for_card(&self, (own, memory): (bool, u64)) -> GraphicsSettings {
+        const GIB: u64 = 1 << 30;
+        // (Cards say a little less than is written on them.)
+        let preset = match own {
+            true if memory >= 11 * GIB / 2 => Preset::High,
+            true if memory < 3 * GIB / 2 => Preset::Low,
+            _ => Preset::Medium,
+        };
+        GraphicsSettings { auto_scale: preset != Preset::High, ..self.with_preset(preset) }
     }
 
     /// The preset these settings are, if any.
@@ -442,6 +461,20 @@ mod tests {
         assert_eq!(s.graphics.frame_limit, 144);
         assert_eq!(s.graphics.present_mode, "fifo");
         assert_eq!(s.window, WindowSettings::default());
+    }
+
+    #[test]
+    fn a_new_players_settings_go_by_the_card() {
+        let g = GraphicsSettings::default();
+        let of = |own, gib: f64| {
+            let s = g.for_card((own, (gib * 1024.0 * 1024.0 * 1024.0) as u64));
+            (s.preset(), s.auto_scale)
+        };
+        assert_eq!(of(true, 15.9), (Some(Preset::High), false));
+        assert_eq!(of(true, 5.9), (Some(Preset::High), false));
+        assert_eq!(of(true, 3.9), (Some(Preset::Medium), true));
+        assert_eq!(of(true, 1.0), (Some(Preset::Low), true));
+        assert_eq!(of(false, 12.0), (Some(Preset::Medium), true));
     }
 
     #[test]

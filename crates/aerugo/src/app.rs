@@ -14,6 +14,7 @@ use aerugo_platform::{FrameLimiter, Platform, WindowConfig};
 use aerugo_vfs::{GameId, Install, Language};
 use anyhow::Result;
 
+use crate::auto_scale::AutoScale;
 use crate::launcher::{EntryStatus, InstallSource, Launcher, LauncherAction, entry_status};
 use crate::options::{self, Facts, Id};
 use crate::scene::SceneState;
@@ -21,9 +22,14 @@ use crate::settings::{MusicSet, Settings, VoiceLanguage};
 use crate::settings_ui::{Held, Panel, Tab};
 use crate::viewer::{Viewer, ViewerAction};
 
+/// The launcher's pictures a second at most.
+const LAUNCHER_RATE: u32 = 60;
+
 /// Start-up choices resolved from the command line and settings.
 #[derive(Debug, Clone)]
 pub struct StartOptions {
+    /// There was no settings file.
+    pub first_start: bool,
     pub settings_path: PathBuf,
     /// Settings as stored in the file.
     pub file_settings: Settings,
@@ -106,6 +112,10 @@ pub struct App {
     launch_file: Settings,
     /// Settings as last written to the file.
     saved: Settings,
+    /// Nothing has been saved yet.
+    first_save: bool,
+    /// The 3D resolution's own way with [`crate::settings::GraphicsSettings::auto_scale`].
+    auto_scale: AutoScale,
     settings_path: PathBuf,
     last_save: Instant,
     last_frame: Instant,
@@ -134,7 +144,7 @@ impl App {
         let new_game = opts.new_game;
         let load_steam = opts.load_steam.clone();
         let start_field = opts.field.clone();
-        let settings = opts.settings;
+        let mut settings = opts.settings;
         let ffx_ready =
             entry_status(opts.install.as_ref().map(|(i, _)| i), GameId::Ffx) == EntryStatus::Ready;
         // (A game or tool named on the command line starts in its own window.)
@@ -172,6 +182,19 @@ impl App {
             },
         )?;
         log::info!("renderer ready on {}", renderer.device_name());
+        crate::phyre::translations::open(
+            &aerugo_platform::cache_dir().join("shaders"),
+            &crate::phyre::float_controls(&renderer),
+        );
+        let mut file_settings = opts.file_settings;
+        if opts.first_start {
+            let card = renderer.card();
+            settings.graphics = settings.graphics.for_card(card);
+            // (They are the player's from now on, saved like a change of theirs.)
+            file_settings.graphics = file_settings.graphics.for_card(card);
+            let preset = settings.graphics.preset();
+            log::info!("first start: {preset:?} (a card of its own: {}, {} MiB)", card.0, card.1 >> 20);
+        }
         match renderer.set_msaa(settings.graphics.msaa) {
             Ok(n) => log::info!("3D view multisampling: {n}×"),
             Err(e) => log::warn!("multisampling: {e:#}"),
@@ -217,8 +240,11 @@ impl App {
             ui,
             applied: settings.clone(),
             launch: settings,
-            launch_file: opts.file_settings.clone(),
-            saved: opts.file_settings,
+            // (Without a file yet: whatever they are, they are new.)
+            saved: file_settings.clone(),
+            launch_file: file_settings,
+            first_save: opts.first_start,
+            auto_scale: AutoScale::default(),
             settings_path: opts.settings_path,
             last_save: Instant::now(),
             esc_offered: None,
@@ -262,6 +288,13 @@ impl App {
 
     pub fn run(&mut self) -> Result<()> {
         while !self.quit {
+            // (The launcher stands still nearly always: no card needs to draw it hundreds of times a second.)
+            let own = self.applied.graphics.frame_limit;
+            let limit = match self.ui.screen {
+                Screen::Launcher if own == 0 || own > LAUNCHER_RATE => LAUNCHER_RATE,
+                _ => own,
+            };
+            self.limiter.set_limit(Some(limit));
             self.limiter.wait();
             self.renderer.wait_shown();
             let now = Instant::now();
@@ -354,11 +387,28 @@ impl App {
             if !presented && self.platform.drawable_size().0 == 0 {
                 std::thread::sleep(Duration::from_millis(16)); // Minimized
             }
+            self.follow_card(elapsed);
             self.apply_settings();
         }
         self.remember_window_size();
         self.save_settings();
         Ok(())
+    }
+
+    /// The automatic 3D resolution looks at the card's time for the last picture.
+    fn follow_card(&mut self, elapsed: Duration) {
+        let Some(ms) = self.renderer.take_card_ms() else { return };
+        if !self.applied.graphics.auto_scale || self.ui.screen != Screen::Viewer {
+            return;
+        }
+        // (60, or the player's own limit when that is lower.)
+        let limit = self.applied.graphics.frame_limit;
+        let rate = if limit > 0 { limit.min(60) } else { 60 };
+        let before = self.auto_scale.scale();
+        self.auto_scale.picture(ms, elapsed.as_secs_f32(), rate as f32);
+        if self.auto_scale.scale() != before {
+            log::info!("3D resolution: {} % (the card took {ms:.1} ms)", self.auto_scale.scale());
+        }
     }
 
     /// What the Esc menu changed goes into the settings (saved with them), and it shows them as they are.
@@ -690,9 +740,6 @@ impl App {
         {
             self.renderer.set_present_mode(mode);
         }
-        if new.graphics.frame_limit != old.graphics.frame_limit {
-            self.limiter.set_limit(Some(new.graphics.frame_limit));
-        }
         if new.graphics.msaa != old.graphics.msaa
             && let Err(e) = self.renderer.set_msaa(new.graphics.msaa)
         {
@@ -710,7 +757,12 @@ impl App {
         if new.graphics.shadow != old.graphics.shadow {
             self.renderer.set_shadow(new.graphics.shadow);
         }
-        self.renderer.set_picture(new.graphics.picture());
+        let mut picture = new.graphics.picture();
+        if new.graphics.auto_scale {
+            picture.render_scale = self.auto_scale.scale();
+        }
+        self.renderer.time_frames(new.graphics.auto_scale);
+        self.renderer.set_picture(picture);
         if (new.graphics.texture_quality, new.graphics.texture_enlarge)
             != (old.graphics.texture_quality, old.graphics.texture_enlarge)
             && let Some(v) = &self.ui.viewer
@@ -738,11 +790,11 @@ impl App {
     fn save_settings(&mut self) {
         self.last_save = Instant::now();
         let to_save = without_untouched_overrides(&self.ui.settings, &self.launch, &self.launch_file);
-        if to_save == self.saved {
+        if to_save == self.saved && !self.first_save {
             return;
         }
         match to_save.save(&self.settings_path) {
-            Ok(()) => self.saved = to_save,
+            Ok(()) => (self.saved, self.first_save) = (to_save, false),
             Err(e) => log::warn!("saving settings: {e:#}"),
         }
     }

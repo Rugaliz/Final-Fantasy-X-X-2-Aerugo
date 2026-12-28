@@ -341,22 +341,22 @@ impl Id {
                 ],
             ),
             RenderScale => ours(
-                "The 3D picture's size against the window's: more is finer, less is faster.",
+                "The 3D picture's size against the window's. Automatic keeps 60 pictures a second.",
                 [
-                    "Taille de l'image 3D par rapport à la fenêtre : plus fine ou plus rapide.",
-                    "Tamaño de la imagen 3D respecto a la ventana: más fina o más rápida.",
-                    "Größe des 3D-Bildes im Verhältnis zum Fenster: mehr ist feiner, weniger schneller.",
-                    "Dimensione dell'immagine 3D rispetto alla finestra: più fine o più veloce.",
+                    "Taille de l'image 3D par rapport à la fenêtre. Automatique garde 60 images par seconde.",
+                    "Tamaño de la imagen 3D respecto a la ventana. Automática mantiene 60 imágenes por segundo.",
+                    "Größe des 3D-Bildes im Verhältnis zum Fenster. Automatisch hält 60 Bilder pro Sekunde.",
+                    "Dimensione dell'immagine 3D rispetto alla finestra. Automatica mantiene 60 immagini al secondo.",
                 ],
             ),
             Brightness => line("50 is the game's own.", 0x239),
             Id::Preset => ours(
-                "Sets the seven settings below. High is the remaster's own highest.",
+                "Sets the eight settings below. High is the remaster's own highest.",
                 [
-                    "Règle les sept options suivantes. Élevée est le maximum du remaster.",
-                    "Ajusta las siete opciones siguientes. Alta es el máximo del remaster.",
-                    "Stellt die sieben folgenden Punkte ein. Hoch ist das Maximum des Remasters.",
-                    "Regola le sette opzioni seguenti. Alta è il massimo del remaster.",
+                    "Règle les huit options suivantes. Élevée est le maximum du remaster.",
+                    "Ajusta las ocho opciones siguientes. Alta es el máximo del remaster.",
+                    "Stellt die acht folgenden Punkte ein. Hoch ist das Maximum des Remasters.",
+                    "Regola le otto opzioni seguenti. Alta è il massimo del remaster.",
                 ],
             ),
             TextureQuality => line("Lower takes less video memory.", 0x24a),
@@ -504,10 +504,11 @@ impl Id {
                     hz => same(format!("{hz}")),
                 })
                 .collect(),
-            RenderScale => with_own(&RENDER_SCALES, s.graphics.render_scale)
-                .iter()
-                .map(|p| same(format!("{p}%")))
-                .collect(),
+            RenderScale => {
+                let auto = ours("Automatic", ["Automatique", "Automática", "Automatisch", "Automatica"]);
+                let steps = with_own(&RENDER_SCALES, s.graphics.render_scale);
+                std::iter::once(auto).chain(steps.iter().map(|p| same(format!("{p}%")))).collect()
+            }
             Id::Preset => {
                 let mut v = low_to_high([0x24b, 0x24c, 0x24d]);
                 v.push(ours("Best", ["Maximale", "Máxima", "Beste", "Massima"]));
@@ -560,7 +561,8 @@ impl Id {
             }
             FrameLimit => exact(&with_own(&FRAME_LIMITS, g.frame_limit), g.frame_limit),
             KeepWide => i32::from(g.wide_bars),
-            RenderScale => exact(&with_own(&RENDER_SCALES, g.render_scale), g.render_scale),
+            RenderScale if g.auto_scale => 0,
+            RenderScale => 1 + exact(&with_own(&RENDER_SCALES, g.render_scale), g.render_scale),
             Brightness => g.brightness.min(100) as i32,
             Id::Preset => {
                 let now = g.preset();
@@ -626,7 +628,11 @@ impl Id {
             }
             KeepWide => s.graphics.wide_bars = on,
             RenderScale => {
-                s.graphics.render_scale = step(&with_own(&RENDER_SCALES, offered.graphics.render_scale));
+                s.graphics.auto_scale = at == 0;
+                let steps = with_own(&RENDER_SCALES, offered.graphics.render_scale);
+                if let Some(&p) = at.checked_sub(1).and_then(|k| steps.get(k)) {
+                    s.graphics.render_scale = p;
+                }
             }
             Brightness => s.graphics.brightness = bar,
             Id::Preset => {
@@ -691,7 +697,8 @@ impl Id {
 }
 
 /// The rows a preset sets.
-const PRESET_IDS: [Id; 7] = [TextureQuality, Anisotropy, Shadow, Msaa, EdgeFilter, Occlusion, Sharpen];
+const PRESET_IDS: [Id; 8] =
+    [TextureQuality, TextureEnlarge, Anisotropy, Shadow, Msaa, EdgeFilter, Occlusion, Sharpen];
 
 /// The game's menu's pages, for a game running in `lang`.
 pub fn esc_pages(s: &Settings, facts: &Facts, lang: Language) -> EscPages {
@@ -714,7 +721,7 @@ pub fn esc_pages(s: &Settings, facts: &Facts, lang: Language) -> EscPages {
                 match id {
                     RenderScale => {
                         let steps = with_own(&RENDER_SCALES, s.graphics.render_scale);
-                        exact(&steps, defaults.graphics.render_scale)
+                        1 + exact(&steps, defaults.graphics.render_scale)
                     }
                     _ => id.value(&defaults, facts),
                 }

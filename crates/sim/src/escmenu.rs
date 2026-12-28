@@ -58,6 +58,9 @@ pub struct EscPages {
 
 /// The help texts' wait (68e560: the text is set five updates later).
 const HELP_DELAY: i32 = 5;
+/// The frames a closed menu's pages take to be gone at most (their clips end within 12 of the movie's 30 a second, here at
+/// the display's rate).
+const REST_AFTER: u32 = 600;
 /// The menu's sounds (SndForcePlayClick): opening, closing; playEscSound's "change" / "click", "cancel", "error".
 const CLICK_OPEN: u32 = 1;
 const CLICK_CLOSE: u32 = 4;
@@ -158,6 +161,8 @@ enum Pending {
 pub struct EscMenu {
     pub view: EscView,
     lockit: Vec<String>,
+    /// The frames gone by since it closed.
+    rest: u32,
     /// Visible (+0x70), the open countdown (+0x40: −1 none).
     shown: bool,
     opening: i32,
@@ -216,6 +221,7 @@ impl EscMenu {
         let mut m = EscMenu {
             view,
             lockit,
+            rest: 0,
             shown: false,
             opening: -1,
             paused: [false; 3],
@@ -499,6 +505,15 @@ impl EscMenu {
     /// FFEscMenu::update (68ffb0) and the movie's frame, `ms` milliseconds on.
     pub fn frame(&mut self, input: EscInput, game: &EscGame, ms: f64) {
         self.game = *game;
+        // (Closed and come to rest it has nothing to do: its movie's frame is a good part of a weak processor's time.)
+        if self.is_up() || input.esc_pressed || !self.asks.is_empty() {
+            self.rest = 0;
+        } else if self.rest >= REST_AFTER {
+            self.held_keys = input.keys_down;
+            return;
+        } else {
+            self.rest += 1;
+        }
         // While a key is being taken the hook has the input (Esc and the menu's keys included).
         let hooked = self.key_edit.is_some();
         if hooked {

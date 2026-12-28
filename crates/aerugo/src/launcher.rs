@@ -332,7 +332,8 @@ impl Launcher {
         let (w, h) = (part.width(), part.height());
         let k = (w / to.width()).min(h / to.height());
         let cut = vec2(to.width() * k, to.height() * k);
-        let min = part.min + vec2((w - cut.x) * 0.5, (h - cut.y) * 0.4);
+        // (The faces and the logo are at the top.)
+        let min = part.min + vec2((w - cut.x) * 0.5, (h - cut.y) * 0.08);
         let uv = |p: egui::Pos2| pos2(p.x / PICTURE_SIZE[0], p.y / PICTURE_SIZE[1]);
         ui.painter().image(id, to, Rect::from_min_max(uv(min), uv(min + cut)), Color32::WHITE);
     }

@@ -491,7 +491,7 @@ mod tests {
             taking: Some(Taking { slot, pad: false, key: None, before: vec![0x1c] }),
             ..Panel::default()
         };
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             // Enter, held from the click that began it, does not count; the next key does once it is let go.
             for keys in [vec![0x1c], vec![0x1c, 0x22], vec![0x22]] {
                 p.take(ui, &mut s, &Held { keys, pad: vec![] });
@@ -499,6 +499,8 @@ mod tests {
             }
             p.take(ui, &mut s, &Held::default());
         });
+        // (Nothing draws it: its textures are let go of by hand, as egui asks.)
+        out.textures_delta.clear();
         assert!(!p.takes_keys());
         assert_eq!(s.game.key_bindings[slot], 0x22);
     }

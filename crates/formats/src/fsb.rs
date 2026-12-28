@@ -200,9 +200,36 @@ fn ima_step(nibble: u8, predictor: &mut i32, index: &mut i32) {
 /// low nibble first) give the next 63 frames, the last nibble of a block being unused. This matches FFmpeg's
 /// Xbox IMA decoder sample for sample.
 pub fn decode_xbox_ima(data: &[u8], channels: usize, frames: usize) -> Vec<i16> {
-    const BLOCK: usize = 36;
+    let channels = channels.max(1);
     let mut out = vec![0i16; frames * channels];
-    let block_bytes = BLOCK * channels;
+    // (Every block stands alone. A long one, the sound of a place that goes on and on, is shared out: it is wanted at once.)
+    let blocks = data.len().div_ceil(XBOX_BLOCK * channels);
+    let workers = match blocks {
+        0..4096 => 1,
+        _ => std::thread::available_parallelism().map_or(1, usize::from).min(4),
+    };
+    let each = blocks.div_ceil(workers).max(1);
+    let parts = data.chunks(each * XBOX_BLOCK * channels).zip(out.chunks_mut(each * XBOX_FRAMES * channels));
+    if workers == 1 {
+        parts.for_each(|(data, out)| decode_xbox_blocks(data, channels, out));
+    } else {
+        std::thread::scope(|s| {
+            for (data, out) in parts {
+                s.spawn(move || decode_xbox_blocks(data, channels, out));
+            }
+        });
+    }
+    out
+}
+
+/// A block's bytes for each channel, and the frames it gives.
+const XBOX_BLOCK: usize = 36;
+const XBOX_FRAMES: usize = 64;
+
+/// Whole blocks into the frames they give.
+fn decode_xbox_blocks(data: &[u8], channels: usize, out: &mut [i16]) {
+    let frames = out.len() / channels;
+    let block_bytes = XBOX_BLOCK * channels;
     let mut frame = 0usize;
     for block in data.chunks(block_bytes) {
         if frame >= frames || block.len() < 4 * channels {
@@ -235,9 +262,8 @@ pub fn decode_xbox_ima(data: &[u8], channels: usize, frames: usize) -> Vec<i16> 
                 }
             }
         }
-        frame += 64;
+        frame += XBOX_FRAMES;
     }
-    out
 }
 
 /// A 16-bit PCM WAV file (for exports and comparisons).
@@ -288,6 +314,17 @@ pub fn wav_xbox_ima(rate: u32, channels: u16, data: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// A long sound shared out over threads is the same as decoded in one go, to its last, cut-off block.
+    #[test]
+    fn a_long_sound_is_decoded_in_parts() {
+        let data: Vec<u8> =
+            (0..36 * 2 * 9001u32 - 7).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        let frames = 9001 * 64 - 11;
+        let mut whole = vec![0i16; frames * 2];
+        decode_xbox_blocks(&data, 2, &mut whole);
+        assert!(decode_xbox_ima(&data, 2, frames) == whole);
+    }
 
     #[test]
     fn ima_block_decodes_header_and_nibbles() {

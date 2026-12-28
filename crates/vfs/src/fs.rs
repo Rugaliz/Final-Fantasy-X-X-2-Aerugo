@@ -1,8 +1,9 @@
 //! The virtual file system: an ordered stack of sources (loose override folder, then archives),
 //! looked up with case-insensitive, slash-normalized paths.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use thiserror::Error;
 
@@ -22,8 +23,13 @@ pub enum VfsError {
 
 #[derive(Debug, Clone)]
 enum Source {
-    Loose(PathBuf),
-    Archive { id: Option<ArchiveId>, archive: Arc<VbfArchive> },
+    /// A folder's files by their normalized path in it, listed when it is mounted (asking the disk for each path takes a
+    /// look through every folder on the way).
+    Loose(Arc<HashMap<String, PathBuf>>),
+    Archive {
+        id: Option<ArchiveId>,
+        archive: Arc<VbfArchive>,
+    },
 }
 
 /// Where a file was found.
@@ -37,6 +43,119 @@ pub enum Origin {
 #[derive(Debug, Default, Clone)]
 pub struct Vfs {
     sources: Vec<Source>,
+    kept: Arc<Kept>,
+}
+
+/// What was read lately is kept, for the game asks for the same files over and over (a sound bank for each of its sounds, a
+/// shader for each model that has it), and several threads at once: whoever comes second waits for the first.
+#[derive(Debug, Default)]
+struct Kept {
+    files: Mutex<Files>,
+    read: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct Files {
+    /// By path (and part): none while someone reads it.
+    entries: HashMap<String, Option<File>>,
+    /// The bytes kept, without and with those read ahead.
+    lately: usize,
+    ahead: usize,
+    clock: u64,
+}
+
+#[derive(Debug)]
+struct File {
+    data: Arc<[u8]>,
+    used: u64,
+    /// Read before it was wanted: kept until [`Vfs::forget_ahead`].
+    ahead: bool,
+}
+
+/// How much is kept at most of what was read lately and of what was read ahead; larger files are not kept.
+const LATELY_BYTES: usize = 96 << 20;
+const AHEAD_BYTES: usize = 96 << 20;
+const LARGEST_KEPT: usize = 24 << 20;
+
+impl Kept {
+    /// The file `key`: kept, or read by `read` and kept from then on.
+    fn get(&self, key: &str, read: impl FnOnce() -> Result<Vec<u8>, VfsError>) -> Result<Vec<u8>, VfsError> {
+        let lock = || self.files.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut files = lock();
+        loop {
+            files.clock += 1;
+            let now = files.clock;
+            match files.entries.get_mut(key) {
+                Some(Some(f)) => {
+                    f.used = now;
+                    let data = f.data.clone();
+                    drop(files);
+                    return Ok(data.to_vec());
+                }
+                Some(None) => files = self.read.wait(files).unwrap_or_else(PoisonError::into_inner),
+                None => break,
+            }
+        }
+        files.entries.insert(key.to_owned(), None);
+        drop(files);
+        /// Takes the mark "being read" away again, also when the read fails or panics.
+        struct Reading<'a>(&'a Kept, &'a str);
+        impl Drop for Reading<'_> {
+            fn drop(&mut self) {
+                let mut files = self.0.files.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(None) = files.entries.get(self.1) {
+                    files.entries.remove(self.1);
+                }
+                drop(files);
+                self.0.read.notify_all();
+            }
+        }
+        let _reading = Reading(self, key);
+        let data = read()?;
+        if data.len() <= LARGEST_KEPT {
+            lock().keep(key, &data);
+        }
+        Ok(data)
+    }
+}
+
+impl Files {
+    fn keep(&mut self, key: &str, data: &[u8]) {
+        let ahead = READING_AHEAD.get() && self.ahead + data.len() <= AHEAD_BYTES;
+        if ahead {
+            self.ahead += data.len();
+        } else {
+            self.lately += data.len();
+        }
+        let file = File { data: data.into(), used: self.clock, ahead };
+        self.entries.insert(key.to_owned(), Some(file));
+        self.trim();
+    }
+
+    /// The files not used for the longest go.
+    fn trim(&mut self) {
+        while self.lately > LATELY_BYTES {
+            let of = |e: &Option<File>| e.as_ref().filter(|f| !f.ahead).map(|f| f.used);
+            let oldest = self.entries.iter().filter_map(|(k, e)| Some((of(e)?, k))).min();
+            let Some(key) = oldest.map(|(_, k)| k.clone()) else { break };
+            if let Some(Some(f)) = self.entries.remove(&key) {
+                self.lately -= f.data.len();
+            }
+        }
+    }
+
+    /// Those read ahead are like the others from now on.
+    fn forget_ahead(&mut self) {
+        for f in self.entries.values_mut().flatten() {
+            f.ahead = false;
+        }
+        self.lately += std::mem::take(&mut self.ahead);
+        self.trim();
+    }
+}
+
+thread_local! {
+    static READING_AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl Vfs {
@@ -55,7 +174,7 @@ impl Vfs {
         }
         let magic = install.root.join("magicFiles");
         if magic.is_dir() {
-            self.sources.push(Source::Loose(magic));
+            self.sources.push(Source::Loose(Arc::new(list_loose(&magic))));
         }
         Ok(())
     }
@@ -66,7 +185,9 @@ impl Vfs {
 
     /// Put a loose-file folder in front of everything mounted so far (developer overrides).
     pub fn mount_loose_front(&mut self, dir: impl Into<PathBuf>) {
-        self.sources.insert(0, Source::Loose(dir.into()));
+        // (What was read before may be another file now.)
+        self.kept = Arc::default();
+        self.sources.insert(0, Source::Loose(Arc::new(list_loose(&dir.into()))));
     }
 
     pub fn archives(&self) -> impl Iterator<Item = (Option<ArchiveId>, &Arc<VbfArchive>)> {
@@ -82,7 +203,7 @@ impl Vfs {
         for s in &self.sources {
             match s {
                 Source::Loose(dir) => {
-                    if let Some(p) = find_loose(dir, &norm) {
+                    if let Some(p) = dir.get(&norm).cloned() {
                         return Some(Origin::Loose(p));
                     }
                 }
@@ -120,7 +241,7 @@ impl Vfs {
         for s in &self.sources {
             match s {
                 Source::Loose(dir) => {
-                    if let Some(p) = find_loose(dir, &norm) {
+                    if let Some(p) = dir.get(&norm).cloned() {
                         return std::fs::metadata(&p).ok().map(|m| m.len());
                     }
                 }
@@ -141,7 +262,7 @@ impl Vfs {
         for s in &self.sources {
             match s {
                 Source::Loose(dir) => {
-                    if let Some(p) = find_loose(dir, &norm) {
+                    if let Some(p) = dir.get(&norm).cloned() {
                         let all = std::fs::read(&p).map_err(|source| VfsError::Io { path: p, source })?;
                         let a = (start as usize).min(all.len());
                         let b = (start.saturating_add(len) as usize).min(all.len());
@@ -150,7 +271,12 @@ impl Vfs {
                 }
                 Source::Archive { archive, .. } => {
                     if let Some(e) = archive.find(&norm) {
-                        return Ok(archive.read_range(e, start, len)?);
+                        return self.kept.get(&format!("{norm}#{start}+{len}"), || {
+                            let started = std::time::Instant::now();
+                            let data = archive.read_range(e, start, len)?;
+                            trace_every(&norm, data.len(), started);
+                            Ok(data)
+                        });
                     }
                 }
             }
@@ -158,18 +284,41 @@ impl Vfs {
         self.read(path)
     }
 
+    /// Run `f` with every file it reads (on this thread) kept, so that whoever reads it next has it at once: for work that
+    /// must not hold up the picture and can be tried out beforehand.
+    pub fn reading_ahead<T>(&self, f: impl FnOnce() -> T) -> T {
+        let before = READING_AHEAD.replace(true);
+        let out = f();
+        READING_AHEAD.set(before);
+        out
+    }
+
+    /// Let go of the files read ahead (when room is needed).
+    pub fn forget_ahead(&self) {
+        self.kept.files.lock().unwrap_or_else(PoisonError::into_inner).forget_ahead();
+    }
+
     pub fn read(&self, path: &str) -> Result<Vec<u8>, VfsError> {
         let norm = normalize_path(path);
         trace_read(&norm);
+        self.kept.get(&norm, || {
+            let started = std::time::Instant::now();
+            let data = self.read_source(path, &norm)?;
+            trace_every(&norm, data.len(), started);
+            Ok(data)
+        })
+    }
+
+    fn read_source(&self, path: &str, norm: &str) -> Result<Vec<u8>, VfsError> {
         for s in &self.sources {
             match s {
                 Source::Loose(dir) => {
-                    if let Some(p) = find_loose(dir, &norm) {
+                    if let Some(p) = dir.get(norm).cloned() {
                         return std::fs::read(&p).map_err(|source| VfsError::Io { path: p, source });
                     }
                 }
                 Source::Archive { archive, .. } => {
-                    if let Some(e) = archive.find(&norm) {
+                    if let Some(e) = archive.find(norm) {
                         return Ok(archive.read(e)?);
                     }
                 }
@@ -179,22 +328,39 @@ impl Vfs {
     }
 }
 
-/// Case-insensitive lookup inside a loose folder.
-fn find_loose(dir: &Path, norm: &str) -> Option<PathBuf> {
-    let mut current = dir.to_path_buf();
-    for part in norm.split('/').filter(|p| !p.is_empty()) {
-        let exact = current.join(part);
-        if exact.exists() {
-            current = exact;
-            continue;
+/// The files in a folder and the folders in it, by their normalized path.
+fn list_loose(dir: &Path) -> HashMap<String, PathBuf> {
+    let mut files = HashMap::new();
+    let mut folders = vec![(dir.to_path_buf(), String::new())];
+    while let Some((folder, prefix)) = folders.pop() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(e) => e,
+            Err(e) => {
+                log::warn!("{}: {e}", folder.display());
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            let name = normalize_path(&format!("{prefix}{}", entry.file_name().to_string_lossy()));
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push((path, format!("{name}/")));
+            } else {
+                files.insert(name, path);
+            }
         }
-        let entry = std::fs::read_dir(&current)
-            .ok()?
-            .flatten()
-            .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(part))?;
-        current = entry.path();
     }
-    current.is_file().then_some(current)
+    files
+}
+
+/// With `AERUGO_TRACE_READS=all`, log every read there is: its bytes, its time, whether it held up the main thread.
+fn trace_every(norm: &str, bytes: usize, started: std::time::Instant) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var("AERUGO_TRACE_READS").is_ok_and(|v| v == "all")) {
+        let ms = started.elapsed().as_secs_f32() * 1000.0;
+        let on = if std::thread::current().name() == Some("main") { "main" } else { "worker" };
+        log::info!("disk read {bytes} {ms:.2} {on} {norm}");
+    }
 }
 
 /// With `AERUGO_TRACE_READS` set, log each file the first time it is read (the scene asset audit compares this
@@ -215,6 +381,40 @@ fn trace_read(norm: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file is read once however many ask for it at the same time, and again only when it had to make room.
+    #[test]
+    fn files_read_lately_are_kept() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let (kept, reads) = (Kept::default(), AtomicU32::new(0));
+        let read = |size: usize| {
+            reads.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Ok(vec![7u8; size])
+        };
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| assert_eq!(kept.get("a", || read(10)).unwrap().len(), 10));
+            }
+        });
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        // A failed read leaves nothing behind; the next one tries again.
+        assert!(kept.get("b", || Err(VfsError::NotFound("b".into()))).is_err());
+        assert_eq!(kept.get("b", || read(1)).unwrap().len(), 1);
+        // Read ahead, a file stays while others come and go, until it is let go of.
+        READING_AHEAD.set(true);
+        kept.get("ahead", || read(1 << 20)).unwrap();
+        READING_AHEAD.set(false);
+        for k in 0..8 {
+            kept.get(&format!("large {k}"), || read(20 << 20)).unwrap();
+        }
+        let there = |k: &str| kept.files.lock().unwrap().entries.contains_key(k);
+        assert!(there("ahead") && there("large 7") && !there("large 0") && !there("a"));
+        assert!(kept.files.lock().unwrap().lately <= LATELY_BYTES);
+        kept.files.lock().unwrap().forget_ahead();
+        kept.get("large 8", || read(20 << 20)).unwrap();
+        assert!(!there("ahead"));
+    }
 
     #[test]
     fn loose_files_override_archives() {

@@ -478,6 +478,8 @@ pub struct FieldRenderer {
     models: HashMap<String, Option<Arc<GameModel>>>,
     /// Models being read on worker threads (see [`FieldRenderer::prefetch`]).
     reading: HashMap<String, std::sync::mpsc::Receiver<Result<super::model::PreparedModel, String>>>,
+    /// Models made ready in small pieces before anything shows them (see [`FieldRenderer::work_ahead`]).
+    ahead: Ahead,
     targets: Option<((u32, u32, u32), [TargetHandle; 4])>,
     /// Values the shaders read that nothing supplied (logged once each).
     reported: std::collections::HashSet<String>,
@@ -494,6 +496,20 @@ pub struct FieldRenderer {
     world_texture: Option<TargetHandle>,
     world_texture_asked: Option<aerugo_sim::ppp::vfx::WorldToTexture>,
 }
+
+type AssetTexture = (String, Result<super::model::PreparedTexture, String>);
+
+/// What is made ready ahead: the models wanted in order, the one being uploaded with its asset files' textures, the
+/// programs it will be drawn with.
+#[derive(Debug, Default)]
+struct Ahead {
+    wanted: std::collections::VecDeque<String>,
+    making: Option<(String, super::model::PreparedModel, Vec<AssetTexture>)>,
+    programs: Vec<super::ProgramKey>,
+}
+
+/// The textures uploaded ahead with one picture at most (each may be enlarged by the card, whose time the picture shares).
+const AHEAD_TEXTURES: usize = 6;
 
 /// Whether a material's effect variant sets the switch `CHR_TEXTURE_ANIMATION_UV` (to anything but ""), as
 /// the remaster's texture animation manager checks it; cached by effect.
@@ -526,14 +542,108 @@ impl FieldRenderer {
         }
     }
 
+    /// Have these models ready before they are shown: [`FieldRenderer::work_ahead`] does it bit by bit.
+    pub fn want_ahead(&mut self, paths: Vec<String>) {
+        self.ahead.wanted = paths.into();
+    }
+
+    /// A little of the work on the models wanted ahead, for about `time` of this picture.
+    pub fn work_ahead(
+        &mut self,
+        vfs: &std::sync::Arc<Vfs>,
+        renderer: &mut Renderer,
+        time: std::time::Duration,
+    ) {
+        if self.ahead.wanted.is_empty() && self.ahead.making.is_none() && self.ahead.programs.is_empty() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        renderer.batch_uploads(|renderer| {
+            let mut textures = 0;
+            while started.elapsed() < time && textures < AHEAD_TEXTURES {
+                if let Some(key) = self.ahead.programs.pop() {
+                    self.programs.get(vfs, renderer, &key);
+                    continue;
+                }
+                if let Some((path, mut model, mut files)) = self.ahead.making.take() {
+                    if self.models.contains_key(&path) {
+                        model.discard(renderer);
+                    } else if let Some((file, texture)) = files.pop() {
+                        self.asset_texture(renderer, file, texture);
+                        textures += 1;
+                        self.ahead.making = Some((path, model, files));
+                    } else if model.upload_one(renderer) {
+                        textures += 1;
+                        self.ahead.making = Some((path, model, files));
+                    } else {
+                        let game = model.game();
+                        let effects: std::collections::BTreeSet<String> =
+                            model.effects().map(str::to_owned).collect();
+                        for e in effects {
+                            if let Some(cluster) = self.programs.cluster(game, &e) {
+                                self.ahead.programs.extend(self.programs.likely(vfs, &cluster));
+                            }
+                        }
+                        let made = model.upload(renderer).map_err(|e| log::warn!("{path}: {e}")).ok();
+                        self.models.insert(path, made.map(Arc::new));
+                    }
+                    continue;
+                }
+                let Some(path) = self.ahead.wanted.front().cloned() else { break };
+                if self.models.contains_key(&path) {
+                    self.ahead.wanted.pop_front();
+                    continue;
+                }
+                // (One read at a time, and the next one meanwhile.)
+                let next: Vec<String> = self.ahead.wanted.iter().take(2).cloned().collect();
+                self.prefetch(vfs, next.iter().map(String::as_str));
+                match self.reading.get(&path).map(|rx| rx.try_recv()) {
+                    Some(Ok(Ok(mut model))) => {
+                        self.reading.remove(&path);
+                        let files = model.asset_textures();
+                        self.ahead.making = Some((path, model, files));
+                        self.ahead.wanted.pop_front();
+                    }
+                    // (Reported when it is drawn.)
+                    Some(Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                        self.reading.remove(&path);
+                        self.ahead.wanted.pop_front();
+                    }
+                    _ => break,
+                }
+            }
+        });
+    }
+
+    /// A texture of a model's asset header into the run-time texture cache.
+    fn asset_texture(
+        &mut self,
+        renderer: &mut Renderer,
+        file: String,
+        texture: Result<super::model::PreparedTexture, String>,
+    ) {
+        self.swaps.entry(file).or_insert_with(|| {
+            texture
+                .and_then(|t| t.upload(renderer))
+                .map_err(|e| log::error!("GAP: {e}, which does not load"))
+                .ok()
+        });
+    }
+
     fn model(&mut self, vfs: &Vfs, renderer: &mut Renderer, path: &str) -> bool {
         if !self.models.contains_key(path) {
+            // One being made ahead goes on from where it is.
+            let making = self.ahead.making.take_if(|m| m.0 == path).map(|(_, mut m, files)| {
+                m.return_asset_textures(files);
+                m
+            });
             // A model a worker thread reads is waited for (the draw never leaves one out); one nobody asked
             // for ahead is read here.
             let started = std::time::Instant::now();
-            let read = match self.reading.remove(path) {
-                Some(rx) => rx.recv().unwrap_or_else(|_| Err("its reader thread ended".into())),
-                None => super::model::PreparedModel::read(vfs, path),
+            let read = match (making, self.reading.remove(path)) {
+                (Some(m), _) => Ok(m),
+                (None, Some(rx)) => rx.recv().unwrap_or_else(|_| Err("its reader thread ended".into())),
+                (None, None) => super::model::PreparedModel::read(vfs, path),
             };
             super::slow("a model's read waited for", path, started);
             // The model's uploads and its asset files' go to the GPU as one submission.
@@ -543,12 +653,7 @@ impl FieldRenderer {
                     .and_then(|mut p| {
                         // The asset header's textures go into the run-time texture cache with the model.
                         for (file, texture) in p.asset_textures() {
-                            self.swaps.entry(file).or_insert_with(|| {
-                                texture
-                                    .and_then(|t| t.upload(renderer))
-                                    .map_err(|e| log::error!("GAP: {e}, which does not load"))
-                                    .ok()
-                            });
+                            self.asset_texture(renderer, file, texture);
                         }
                         p.upload(renderer)
                     })
@@ -976,6 +1081,7 @@ impl FieldRenderer {
     /// and the reads still running): the programs, the post chain and the targets stay for the next scene.
     pub fn clear_scene(&mut self, renderer: &mut Renderer) {
         self.reading.clear();
+        self.drop_ahead(renderer);
         for m in std::mem::take(&mut self.models).into_values().flatten() {
             m.destroy(renderer);
         }
@@ -986,7 +1092,14 @@ impl FieldRenderer {
         self.shadow.clear(renderer);
     }
 
+    fn drop_ahead(&mut self, renderer: &mut Renderer) {
+        if let Some((_, model, _)) = std::mem::take(&mut self.ahead).making {
+            model.discard(renderer);
+        }
+    }
+
     pub fn clear(&mut self, renderer: &mut Renderer) {
+        self.drop_ahead(renderer);
         self.post.clear(renderer);
         for m in std::mem::take(&mut self.models).into_values().flatten() {
             m.destroy(renderer);

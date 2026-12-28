@@ -38,6 +38,8 @@ pub struct Movie {
     class_names: std::collections::HashMap<u16, String>,
     /// Bitmaps decoded when a filter needs their alpha.
     bitmaps: std::sync::Mutex<std::collections::HashMap<u16, Option<Arc<Pixels>>>>,
+    /// The pieces its shapes' fills are drawn in ([`fill_pieces`]), by character, fill and the size of a curved fill's.
+    pieces: std::sync::Mutex<std::collections::HashMap<(u16, usize, u32), Arc<Vec<Piece>>>>,
     /// The part of the screen's width its stage is drawn over (1: the whole).
     screen_share: f32,
 }
@@ -65,6 +67,7 @@ impl Movie {
             sizes,
             class_names,
             bitmaps: Default::default(),
+            pieces: Default::default(),
             screen_share,
         })
     }
@@ -365,6 +368,11 @@ impl Node {
         }
     }
 
+    /// Its character when that is a shape that never changes.
+    fn plain_shape(&self, movie: &Movie) -> Option<u16> {
+        self.character.filter(|c| matches!(movie.swf.characters.get(c), Some(Character::Shape(_))))
+    }
+
     /// The movie's main timeline entering `frame` (this node standing for the stage's root): its places and
     /// removals.
     pub fn enter_root_frame(&mut self, movie: &Movie, frame: usize) {
@@ -593,7 +601,9 @@ impl Node {
             for fill in order {
                 let outlines: Vec<&[[f32; 2]]> =
                     s.polygons.iter().filter(|p| p.fill == fill).map(|p| p.points.as_slice()).collect();
-                draw_fill(movie, canvas, &m, &c, s.fills.get(fill), &outlines);
+                // (A morph shape's outlines are others at every ratio.)
+                let kept = self.plain_shape(movie).map(|id| (id, fill));
+                draw_fill(movie, canvas, &m, &c, s.fills.get(fill), &outlines, kept);
             }
         }
         // Masks: an object with a clip depth limits those above it up to that depth to its bounds; a script's mask
@@ -953,6 +963,7 @@ fn draw_fill(
     c: &ColorTransform,
     fill: Option<&Fill>,
     outlines: &[&[[f32; 2]]],
+    kept: Option<(u16, usize)>,
 ) {
     let Some(paint) = paint(movie, c, fill) else { return };
     let corner = |p: [f32; 2]| {
@@ -984,6 +995,38 @@ fn draw_fill(
             return;
         }
     }
+    // (A radial gradient's pieces at most this many twips of the stage a side, so its rings stay round: a shape drawn
+    // smaller has fewer.)
+    const PIECE: f32 = 40.0;
+    let scale = (m.a * m.d - m.b * m.c).abs().sqrt();
+    let piece = paint.curved.then_some(if scale > 0.0 { PIECE / scale } else { PIECE });
+    let pieces = match kept {
+        // (Working them out takes far longer than drawing them, and a shape is drawn again and again.)
+        Some((id, fill)) => {
+            let key = (id, fill, piece.map_or(0, f32::to_bits));
+            let mut all = movie.pieces.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // (A curved fill that grows or shrinks has new ones each time.)
+            if all.len() > KEPT_PIECES {
+                all.clear();
+            }
+            all.entry(key).or_insert_with(|| Arc::new(fill_pieces(outlines, piece))).clone()
+        }
+        None => Arc::new(fill_pieces(outlines, piece)),
+    };
+    for p in pieces.iter() {
+        canvas.flash_piece(p.map(&corner), paint.image.clone());
+    }
+}
+
+/// A piece of a fill: its corners in the shape's twips.
+type Piece = [[f32; 2]; 4];
+
+/// How many fills' pieces a movie keeps.
+const KEPT_PIECES: usize = 4096;
+
+/// The four-cornered pieces between a fill's outlines; with `piece`, none larger than that a side.
+fn fill_pieces(outlines: &[&[[f32; 2]]], piece: Option<f32>) -> Vec<Piece> {
+    let mut pieces = Vec::new();
     // The edges going up or down (+1 down, −1 up), and the heights where one starts or ends.
     let mut edges: Vec<([f32; 2], [f32; 2], i32)> = Vec::new();
     let mut ys: Vec<f32> = Vec::new();
@@ -998,11 +1041,6 @@ fn draw_fill(
     }
     ys.sort_by(f32::total_cmp);
     ys.dedup();
-    // (A radial gradient's pieces at most this many twips of the stage a side, so its rings stay round: a shape drawn
-    // smaller has fewer.)
-    const PIECE: f32 = 40.0;
-    let scale = (m.a * m.d - m.b * m.c).abs().sqrt();
-    let piece = if scale > 0.0 { PIECE / scale } else { PIECE };
     let x_at =
         |e: &([f32; 2], [f32; 2], i32), y: f32| e.0[0] + (e.1[0] - e.0[0]) * (y - e.0[1]) / (e.1[1] - e.0[1]);
     for band in ys.windows(2) {
@@ -1025,9 +1063,9 @@ fn draw_fill(
                 && winding == 0
                 && let Some((left_top, left_bottom)) = from.take()
             {
-                let rows = if paint.curved { ((y1 - y0) / piece).ceil().max(1.0) as usize } else { 1 };
+                let rows = piece.map_or(1, |p| ((y1 - y0) / p).ceil().max(1.0) as usize);
                 let wide = (top - left_top).max(bottom - left_bottom);
-                let cols = if paint.curved { (wide / piece).ceil().max(1.0) as usize } else { 1 };
+                let cols = piece.map_or(1, |p| (wide / p).ceil().max(1.0) as usize);
                 for i in 0..rows {
                     let (t0, t1) = (i as f32 / rows as f32, (i + 1) as f32 / rows as f32);
                     let (ya, yb) = (y0 + (y1 - y0) * t0, y0 + (y1 - y0) * t1);
@@ -1038,18 +1076,11 @@ fn draw_fill(
                         let (s0, s1) = (j as f32 / cols as f32, (j + 1) as f32 / cols as f32);
                         let xa = |s: f32| la + (ra - la) * s;
                         let xb = |s: f32| lb + (rb - lb) * s;
-                        canvas.flash_piece(
-                            [
-                                corner([xa(s0), ya]),
-                                corner([xa(s1), ya]),
-                                corner([xb(s1), yb]),
-                                corner([xb(s0), yb]),
-                            ],
-                            paint.image.clone(),
-                        );
+                        pieces.push([[xa(s0), ya], [xa(s1), ya], [xb(s1), yb], [xb(s0), yb]]);
                     }
                 }
             }
         }
     }
+    pieces
 }

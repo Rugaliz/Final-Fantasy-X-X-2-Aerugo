@@ -62,7 +62,8 @@ pub struct FloatControls {
 }
 
 impl FloatControls {
-    fn bits(&self) -> u32 {
+    /// As one number.
+    pub fn bits(&self) -> u32 {
         [
             self.independent_denorm,
             self.rte32,

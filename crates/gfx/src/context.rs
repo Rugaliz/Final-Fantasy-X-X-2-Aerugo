@@ -48,6 +48,8 @@ pub struct Context {
     pub float_controls: FloatControls,
     /// Uploads being gathered into one submission (see [`Context::begin_uploads`]).
     pub(crate) uploads: Mutex<Option<UploadBatch>>,
+    /// The submitted ones that the card may still be at, each with the fence that says when it is done.
+    in_flight: Mutex<Vec<(vk::Fence, UploadBatch)>>,
 }
 
 /// Uploads gathered into one submission: the command buffer the copies are recorded into, and the staging
@@ -290,6 +292,7 @@ impl Context {
             msaa_counts,
             float_controls,
             uploads: Mutex::new(None),
+            in_flight: Mutex::new(Vec::new()),
         })
     }
 
@@ -345,31 +348,65 @@ impl Context {
         }
     }
 
-    /// Submit the gathered uploads, wait for them and free their staging buffers.
+    /// Submit the gathered uploads. Nothing waits for them here: what is submitted after them on the queue comes after
+    /// them (their barriers), and what they used is let go once they have run ([`Context::collect_uploads`]).
     pub(crate) fn end_uploads(&self) -> Result<()> {
         let Some(batch) = self.uploads.lock().expect("uploads lock").take() else { return Ok(()) };
         let device = &self.device;
-        // SAFETY: the command buffer is recording; the queue is used from this thread only; the fence, the
-        // staging buffers and the pool are destroyed after the submission completed (or never happened).
-        let result = unsafe {
-            (|| -> Result<()> {
+        // SAFETY: the command buffer is recording; the queue is used from this thread only; the fence and the batch are
+        // kept until the submission has completed (or never happened).
+        let submitted = unsafe {
+            (|| -> Result<vk::Fence> {
                 device.end_command_buffer(batch.cmd)?;
                 let fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
                 let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(batch.cmd)];
-                let submitted = device
-                    .queue_submit2(
-                        self.queue,
-                        &[vk::SubmitInfo2::default().command_buffer_infos(&cmds)],
-                        fence,
-                    )
-                    .and_then(|()| device.wait_for_fences(&[fence], true, u64::MAX));
-                device.destroy_fence(fence, None);
-                Ok(submitted?)
+                let info = [vk::SubmitInfo2::default().command_buffer_infos(&cmds)];
+                if let Err(e) = device.queue_submit2(self.queue, &info, fence) {
+                    device.destroy_fence(fence, None);
+                    return Err(e.into());
+                }
+                Ok(fence)
             })()
         };
-        if result.is_err() {
-            self.wait_idle();
+        match submitted {
+            Ok(fence) => {
+                self.in_flight.lock().expect("uploads lock").push((fence, batch));
+                self.collect_uploads();
+                Ok(())
+            }
+            Err(e) => {
+                self.wait_idle();
+                self.free_uploads(batch);
+                Err(e)
+            }
         }
+    }
+
+    /// Let go of what the uploads that have run used.
+    pub(crate) fn collect_uploads(&self) {
+        let mut done = Vec::new();
+        {
+            let mut all = self.in_flight.lock().expect("uploads lock");
+            let mut k = 0;
+            while k < all.len() {
+                // SAFETY: a fence of this device, submitted.
+                if unsafe { self.device.get_fence_status(all[k].0) } == Ok(true) {
+                    done.push(all.swap_remove(k));
+                } else {
+                    k += 1;
+                }
+            }
+        }
+        for (fence, batch) in done {
+            // SAFETY: the submission has completed.
+            unsafe { self.device.destroy_fence(fence, None) };
+            self.free_uploads(batch);
+        }
+    }
+
+    /// Free a batch whose commands have run (or never will).
+    fn free_uploads(&self, batch: UploadBatch) {
+        let device = &self.device;
         for (buffer, allocation) in batch.staging {
             // SAFETY: the copies that read the buffer have completed.
             unsafe { device.destroy_buffer(buffer, None) };
@@ -387,7 +424,6 @@ impl Context {
         }
         // SAFETY: no command buffer from the pool is pending.
         unsafe { device.destroy_command_pool(batch.pool, None) };
-        result
     }
 
     /// Record into the uploads being gathered, after those so far; false when none are.
@@ -432,6 +468,7 @@ impl Context {
     pub fn wait_idle(&self) {
         // SAFETY: valid device; waiting has no other preconditions.
         unsafe { self.device.device_wait_idle() }.ok();
+        self.collect_uploads();
     }
 }
 

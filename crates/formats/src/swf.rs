@@ -4,7 +4,7 @@
 //!
 //! Coordinates stay in twips (1/20 of a pixel) as the file has them; colours are straight RGBA.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 
 use thiserror::Error;
@@ -640,8 +640,11 @@ fn edit_text(d: &[u8]) -> Result<(u16, EditText), SwfError> {
     Ok((id, t))
 }
 
-/// Each fill's edges chained into closed outlines.
+/// Each fill's edges chained into closed outlines: from the last edge left on, each time the first one left (as they lie
+/// after the ones taken were replaced by the last) that starts where it ends.
 fn outlines(edges: &[(usize, [f32; 2], [f32; 2])]) -> Vec<Polygon> {
+    // (Equal points as one key: 0 and −0 are.)
+    let key = |p: [f32; 2]| p.map(|v| (v + 0.0).to_bits());
     let mut polygons = Vec::new();
     let mut fill_ids: Vec<usize> = edges.iter().map(|e| e.0).collect();
     fill_ids.sort_unstable();
@@ -649,12 +652,25 @@ fn outlines(edges: &[(usize, [f32; 2], [f32; 2])]) -> Vec<Polygon> {
     for fill in fill_ids {
         let mut left: Vec<([f32; 2], [f32; 2])> =
             edges.iter().filter(|e| e.0 == fill).map(|e| (e.1, e.2)).collect();
+        // Where the edges that start at a point lie among those left.
+        let mut starts: HashMap<[u32; 2], BTreeSet<usize>> = HashMap::new();
+        for (k, e) in left.iter().enumerate() {
+            starts.entry(key(e.0)).or_default().insert(k);
+        }
         while let Some((start, mut at)) = left.pop() {
+            starts.entry(key(start)).or_default().remove(&left.len());
             let mut points = vec![start];
             while at != start {
                 points.push(at);
-                let Some(k) = left.iter().position(|e| e.0 == at) else { break };
-                at = left.swap_remove(k).1;
+                let Some(k) = starts.get(&key(at)).and_then(|s| s.first().copied()) else { break };
+                let edge = left.swap_remove(k);
+                starts.entry(key(edge.0)).or_default().remove(&k);
+                if let Some(moved) = left.get(k) {
+                    let s = starts.entry(key(moved.0)).or_default();
+                    s.remove(&left.len());
+                    s.insert(k);
+                }
+                at = edge.1;
             }
             polygons.push(Polygon { fill, points });
         }
@@ -1341,6 +1357,43 @@ fn strip_jpeg(d: &[u8]) -> &[u8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The outlines as the plain search through the edges left gives them, also where several edges start at one point.
+    #[test]
+    fn outlines_are_the_plain_searchs() {
+        fn plain(edges: &[(usize, [f32; 2], [f32; 2])]) -> Vec<Polygon> {
+            let mut polygons = Vec::new();
+            for fill in 0..3 {
+                let mut left: Vec<_> = edges.iter().filter(|e| e.0 == fill).map(|e| (e.1, e.2)).collect();
+                while let Some((start, mut at)) = left.pop() {
+                    let mut points = vec![start];
+                    while at != start {
+                        points.push(at);
+                        let Some(k) = left.iter().position(|e| e.0 == at) else { break };
+                        at = left.swap_remove(k).1;
+                    }
+                    polygons.push(Polygon { fill, points });
+                }
+            }
+            polygons
+        }
+        let mut n = 12345u32;
+        let mut roll = |m: u32| {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (n >> 16) % m
+        };
+        for _ in 0..200 {
+            let count = 1 + roll(60);
+            let edges: Vec<_> = (0..count)
+                .map(|_| {
+                    let mut p = || [roll(5) as f32 - 2.0, -(roll(5) as f32 - 2.0)];
+                    (0, p(), p())
+                })
+                .map(|(_, a, b)| (((a[0] + b[1]) as i32).rem_euclid(3) as usize, a, b))
+                .collect();
+            assert_eq!(outlines(&edges), plain(&edges));
+        }
+    }
 
     #[test]
     fn bits_read_signed_and_fixed() {

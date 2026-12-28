@@ -69,6 +69,8 @@ struct Session {
     /// The scene settings of the map a battle was last fought on (its model).
     battle_scene: Option<(String, Option<aerugo_formats::mesh::SceneSettings>)>,
     layers: Option<ModelInfo>,
+    /// The fights that may start here, made ready ahead.
+    fights: FightsAhead,
     /// Where a loaded save had the player, applied once the player is known.
     restore_position: Option<[f32; 3]>,
     /// Events a map change could lead to (when more than one).
@@ -85,6 +87,56 @@ struct Session {
     grid: crate::phyre::sphere_grid::GridRenderer,
     guide_map: crate::phyre::guide_map::GuideMapRenderer,
     font: Option<Option<aerugo_formats::ftc::Ftc>>,
+}
+
+/// The look ahead at the fights of a place ([`aerugo_sim::field::battle_ahead`]).
+#[derive(Default)]
+struct FightsAhead {
+    /// The place looked at last, and the pictures until the next look.
+    place: Option<aerugo_sim::field::battle_ahead::Place>,
+    wait: u32,
+    reading: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+}
+
+/// Pictures between two looks at whether the place's fights are others, and the time a picture gives to making them ready.
+const FIGHTS_LOOK_EVERY: u32 = 30;
+const FIGHTS_TIME: std::time::Duration = std::time::Duration::from_micros(1500);
+
+impl Session {
+    /// Make what the fights that may start here show ready, a little with each picture: else the picture stands still while
+    /// the first one is read and uploaded.
+    fn fights_ahead(&mut self, vfs: &Arc<Vfs>, renderer: &mut Renderer) {
+        if let Some(models) = self.fights.reading.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.fights.reading = None;
+            log::debug!("fights ahead: {models:?}");
+            self.phyre.want_ahead(models);
+        }
+        self.phyre.work_ahead(vfs, renderer, FIGHTS_TIME);
+        if self.fights.wait > 0 {
+            self.fights.wait -= 1;
+            return;
+        }
+        self.fights.wait = FIGHTS_LOOK_EVERY;
+        // (One look at a time.)
+        if self.fights.reading.is_some() {
+            return;
+        }
+        let found = {
+            let event = self.event();
+            let place = event.battle_place();
+            (place.is_some() && place != self.fights.place).then(|| event.battles_ahead()).flatten()
+        };
+        if let Some(fights) = found {
+            self.fights.place = Some(fights.place.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let vfs = vfs.clone();
+            std::thread::spawn(move || {
+                vfs.forget_ahead();
+                let _ = tx.send(fights.read(&vfs));
+            });
+            self.fights.reading = Some(rx);
+        }
+    }
 }
 
 pub struct FieldView {
@@ -817,6 +869,8 @@ impl FieldView {
             font: None,
             snapshot: None,
             ahead: None,
+            // (The scene's own models come first.)
+            fights: FightsAhead { wait: 2 * FIGHTS_LOOK_EVERY, ..FightsAhead::default() },
             captures_seen: 0,
             broken_seen: 0,
             blur_tick: 0,
@@ -2395,6 +2449,9 @@ impl FieldView {
         };
         let scene_models = map_model.iter().chain(map_layers.iter()).chain(bound.iter());
         s.phyre.prefetch(vfs, scene_models.map(String::as_str));
+        if self.game {
+            s.fights_ahead(vfs, renderer);
+        }
         let size = ui.available_size();
         let ppp = ui.ctx().pixels_per_point();
         let px = ((size.x * ppp).round().max(1.0) as u32, (size.y * ppp).round().max(1.0) as u32);

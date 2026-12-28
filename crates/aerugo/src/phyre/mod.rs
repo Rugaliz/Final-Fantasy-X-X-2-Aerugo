@@ -15,6 +15,7 @@ pub mod scene;
 pub mod shadow;
 pub mod sphere_grid;
 pub mod texture_video;
+pub mod translations;
 pub mod ui;
 pub mod vfx;
 
@@ -24,7 +25,6 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use aerugo_formats::dxbc::{self, ResourceKind, Shader, VarType};
 use aerugo_formats::effect::{D3dState, InputElement};
-use aerugo_formats::phyre::Cluster;
 use aerugo_gfx::Renderer;
 use aerugo_gfx::game::{
     BindingKind, BlendDesc, ConstantData, DepthDesc, GameDraw, GameFrame, GameOp, ProgramDesc, ProgramHandle,
@@ -184,6 +184,19 @@ fn bindings(shader: &Shader, stage: Stage) -> Vec<(Stage, u32, BindingKind)> {
         .collect()
 }
 
+/// How the device's shaders treat floats, as the translation takes it.
+pub fn float_controls(renderer: &Renderer) -> aerugo_dxbc::FloatControls {
+    let fc = renderer.float_controls();
+    aerugo_dxbc::FloatControls {
+        independent_denorm: fc.independent_denorm,
+        rte32: fc.rte32,
+        rtz32: fc.rtz32,
+        flush_denorm32: fc.flush_denorm32,
+        preserve_denorm32: fc.preserve_denorm32,
+        preserve_inf_nan32: fc.preserve_inf_nan32,
+    }
+}
+
 impl Programs {
     /// The textures (flat, cube) an empty parameter samples: 8×8 RGBA, all zeros. The texture animation manager gives
     /// the AnimSampler–AnimSampler6 parameters of animated materials the shadow manager's 8×8 dummy shadow map, which
@@ -258,6 +271,31 @@ impl Programs {
         p
     }
 
+    /// The programs an effect will likely be drawn with: of the passes anything was drawn with so far, those it has and that
+    /// are not built yet.
+    pub fn likely(&mut self, vfs: &Vfs, cluster: &str) -> Vec<ProgramKey> {
+        let Some(effect) = self.effect(vfs, cluster) else { return Vec::new() };
+        let has = |(kind, shader, index): &(String, usize, usize)| {
+            effect
+                .scene_passes
+                .iter()
+                .find(|s| s.kind == *kind)
+                .and_then(|s| s.shaders.get(*shader))
+                .and_then(|s| s.get(*index))
+                .is_some_and(|p| p.vertex.is_some() && p.fragment.is_some())
+        };
+        let mut keys: Vec<ProgramKey> = translations::asked()
+            .into_iter()
+            // (An effect without a shader per light count takes its only one: [`Programs::pass`].)
+            .filter_map(|p| if has(&p) { Some(p) } else { Some((p.0, 0, p.2)).filter(has) })
+            .map(|(pass, shader, index)| ProgramKey { cluster: cluster.to_owned(), pass, shader, index })
+            .collect();
+        keys.sort_by(|a, b| (&a.pass, a.shader, a.index).cmp(&(&b.pass, b.shader, b.index)));
+        keys.dedup();
+        keys.retain(|k| !self.map.contains_key(k));
+        keys
+    }
+
     /// The passes of an effect's scene pass (its first shader's).
     pub fn pass_count(&mut self, vfs: &Vfs, cluster: &str, pass: &str) -> usize {
         self.effect(vfs, cluster)
@@ -271,13 +309,7 @@ impl Programs {
     fn effect(&mut self, vfs: &Vfs, cluster: &str) -> Option<Arc<aerugo_formats::effect::Effect>> {
         self.effects
             .entry(cluster.to_owned())
-            .or_insert_with(|| {
-                vfs.read(cluster)
-                    .ok()
-                    .and_then(|d| Cluster::parse(d).ok())
-                    .and_then(|c| aerugo_formats::effect::read_effect(&c))
-                    .map(Arc::new)
-            })
+            .or_insert_with(|| crate::assets::effect_at(vfs, cluster))
             .clone()
     }
 
@@ -290,15 +322,7 @@ impl Programs {
         };
         let vs = dxbc::read_shader(vs_code).map_err(|e| e.to_string())?;
         let ps = dxbc::read_shader(ps_code).map_err(|e| e.to_string())?;
-        let fc = renderer.float_controls();
-        let float = aerugo_dxbc::FloatControls {
-            independent_denorm: fc.independent_denorm,
-            rte32: fc.rte32,
-            rtz32: fc.rtz32,
-            flush_denorm32: fc.flush_denorm32,
-            preserve_denorm32: fc.preserve_denorm32,
-            preserve_inf_nan32: fc.preserve_inf_nan32,
-        };
+        let float = float_controls(renderer);
         translations::seen(&float, (&key.pass, key.shader, key.index));
         let vertex = translations::get(vs_code, None, &float)?;
         let pixel = translations::get(ps_code, Some(vs_code), &float)?;
@@ -334,55 +358,6 @@ impl Programs {
             state: pass.state,
             inputs: pass.inputs.clone(),
         })
-    }
-}
-
-/// The shaders translated so far, shared by the threads: a model's reader translates its materials' ahead of the
-/// frame that first draws them.
-mod translations {
-    use std::collections::{HashMap, HashSet};
-    use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
-
-    use aerugo_dxbc::FloatControls;
-
-    use super::fnv;
-
-    /// By the code's hash (a pixel shader's with its vertex shader's: variants share their shaders).
-    static SPIRV: LazyLock<Mutex<HashMap<(u64, u64), Vec<u32>>>> = LazyLock::new(Default::default);
-    /// The device's float controls, and the effect passes programs were asked for (scene pass, shader, pass).
-    static FLOAT: OnceLock<FloatControls> = OnceLock::new();
-    static PASSES: LazyLock<Mutex<HashSet<(String, usize, usize)>>> = LazyLock::new(Default::default);
-
-    pub(super) fn seen(float: &FloatControls, (pass, shader, index): (&str, usize, usize)) {
-        let _ = FLOAT.set(*float);
-        let mut passes = PASSES.lock().unwrap_or_else(PoisonError::into_inner);
-        passes.insert((pass.to_owned(), shader, index));
-    }
-
-    /// A shader's SPIR-V (a pixel shader's with its vertex shader `vertex`).
-    pub(super) fn get(code: &[u8], vertex: Option<&[u8]>, float: &FloatControls) -> Result<Vec<u32>, String> {
-        let key = (fnv(code), vertex.map_or(0, fnv));
-        if let Some(v) = SPIRV.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
-            return Ok(v.clone());
-        }
-        let v = aerugo_dxbc::to_spirv(code, vertex, float).map_err(|e| e.to_string())?;
-        SPIRV.lock().unwrap_or_else(PoisonError::into_inner).insert(key, v.clone());
-        Ok(v)
-    }
-
-    /// Translate an effect variant's shaders of the passes programs were asked for so far (any thread; one that does
-    /// not translate is reported by the program that wants it).
-    pub(super) fn ahead(effect: &aerugo_formats::effect::Effect) {
-        let Some(float) = FLOAT.get() else { return };
-        let passes = PASSES.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        for (kind, shader, index) in passes {
-            let pass = effect.scene_passes.iter().find(|s| s.kind == kind);
-            let pass = pass.and_then(|s| s.shaders.get(shader)).and_then(|s| s.get(index));
-            if let Some((vs, ps)) = pass.and_then(|p| p.vertex.as_ref().zip(p.fragment.as_ref())) {
-                let _ = get(vs, None, float);
-                let _ = get(ps, Some(vs), float);
-            }
-        }
     }
 }
 

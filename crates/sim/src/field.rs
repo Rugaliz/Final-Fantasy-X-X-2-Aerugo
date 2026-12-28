@@ -18,6 +18,7 @@ use aerugo_vfs::{Language, Vfs};
 pub mod airship_sea;
 pub mod albhed_read;
 pub mod autosave;
+pub mod battle_ahead;
 pub mod battle_effects;
 pub mod battle_tasks;
 pub mod blitz_shot;
@@ -5100,6 +5101,10 @@ impl Event {
     /// frame).
     fn walk_encounters(&mut self, before: Option<[f32; 3]>) {
         use crate::workers::{holds, play};
+        if self.vm.memory.global[0].len() < 0x14 {
+            return;
+        }
+        let area_id = self.encounter_area_id();
         let s = &mut self.state;
         let image = &self.vm.memory.global[0];
         if s.battle.is_some()
@@ -5109,7 +5114,6 @@ impl Event {
             || !s.user_control
             // (871bc0: none while a system window, a battle's set-up or its return holds the block.)
             || s.workers.sys.holds & (holds::BATTLE_END | holds::SYSTEM_WINDOW | holds::BATTLE_MUSIC) != 0
-            || image.len() < 0x14
             || image[0x13] & 6 == 0
         {
             return;
@@ -5119,12 +5123,7 @@ impl Event {
         else {
             return;
         };
-        let id = if s.encounter_area > 0 {
-            s.encounter_area
-        } else {
-            i32::from(u16::from_le_bytes([image[4], image[5]]))
-        };
-        let Some(area) = table.area(id) else { return };
+        let Some(area) = table.area(area_id) else { return };
         let distance = before.iter().zip(after).map(|(a, b)| (b - a) * (b - a)).sum::<f32>().sqrt();
         // The Encounter feature (MsBattleInitAtEvent 780d10): none, the normal rolls, ten times the distance.
         let distance = match s.specials.encounter {

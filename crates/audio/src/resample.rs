@@ -54,6 +54,32 @@ impl SincTable {
         SincTable { weights, cutoff: cutoff as f32 }
     }
 
+    /// Interpolate at `pos` for one channel of interleaved `samples` (`channels` of them), when all the frames the kernel
+    /// covers are there: the plain product of two rows, many times quicker than asking for each frame.
+    #[inline]
+    pub fn interpolate_within(
+        &self,
+        pos: f64,
+        samples: &[f32],
+        channels: usize,
+        channel: usize,
+    ) -> Option<f32> {
+        let base = pos.floor();
+        let first = usize::try_from(base as i64 - HALF_TAPS as i64 + 1).ok()?;
+        let width = 2 * HALF_TAPS;
+        let window = samples.get(first * channels..(first + width) * channels)?;
+        let phase = (pos - base) * PHASES as f64;
+        let p0 = (phase.floor() as usize).min(PHASES - 1);
+        let t = (phase - p0 as f64) as f32;
+        let r0 = &self.weights[p0 * width..(p0 + 1) * width];
+        let r1 = &self.weights[(p0 + 1) * width..(p0 + 2) * width];
+        let mut acc = 0.0f32;
+        for ((frame, a), b) in window.chunks_exact(channels).zip(r0).zip(r1) {
+            acc += (a + (b - a) * t) * frame[channel];
+        }
+        Some(acc)
+    }
+
     /// Interpolate at `pos` (source frames) for one channel; `get(i)` returns frame i (zero outside).
     #[inline]
     pub fn interpolate(&self, pos: f64, get: impl Fn(i64) -> f32) -> f32 {
@@ -88,6 +114,22 @@ mod tests {
         for i in 20..40 {
             assert!((t.interpolate(i as f64, sig) - sig(i)).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn the_quick_way_is_the_same() {
+        let t = SincTable::new(0.8);
+        let samples: Vec<f32> = (0..400).map(|i| (i as f32 * 0.7).sin()).collect();
+        for k in 0..600 {
+            let pos = 20.0 + f64::from(k) * 0.23;
+            for channel in 0..2 {
+                let slow = t.interpolate(pos, |i| samples[i as usize * 2 + channel]);
+                assert_eq!(t.interpolate_within(pos, &samples, 2, channel), Some(slow), "{pos}");
+            }
+        }
+        // (At either end the frames that are not there are the caller's matter.)
+        assert_eq!(t.interpolate_within(14.9, &samples, 2, 0), None);
+        assert_eq!(t.interpolate_within(184.0, &samples, 2, 0), None);
     }
 
     #[test]

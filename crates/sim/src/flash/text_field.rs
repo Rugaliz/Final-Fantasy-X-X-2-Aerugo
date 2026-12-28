@@ -147,7 +147,16 @@ pub(super) fn draw(movie: &Movie, n: &Node, canvas: &mut Canvas, m: &Matrix, c: 
             for k in order {
                 let outlines: Vec<&[[f32; 2]]> =
                     shape.polygons.iter().filter(|p| p.fill == k).map(|p| p.points.as_slice()).collect();
-                draw_fill(movie, canvas, &gm, c, Some(&fill), &outlines);
+                // (A font is a character of its own: its glyphs' fills are numbered through.)
+                draw_fill(
+                    movie,
+                    canvas,
+                    &gm,
+                    c,
+                    Some(&fill),
+                    &outlines,
+                    f.font.map(|font| (font, g << 8 | k)),
+                );
             }
         }
         x += f32::from(fnt.advances.get(g).copied().unwrap_or(0)) * scale;

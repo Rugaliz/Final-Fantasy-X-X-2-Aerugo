@@ -135,6 +135,10 @@ struct Targets {
     a: TargetHandle,
     b: TargetHandle,
     usm: TargetHandle,
+    /// The ambient occlusion's and SMAA's working pictures, 8 bits a channel as the remaster's: finer ones only cost time.
+    occlusion: [TargetHandle; 2],
+    edges: TargetHandle,
+    weights: TargetHandle,
     /// The accumulation's history, and where a smooth motion blur makes the next one.
     history: TargetHandle,
     next_history: TargetHandle,
@@ -238,15 +242,7 @@ fn default_sampler() -> SamplerState {
 
 impl PostChain {
     pub fn clear(&mut self, renderer: &mut Renderer) {
-        if let Some(t) = self.targets.take() {
-            for h in [t.resolved, t.normal, t.depth, t.a, t.b, t.usm, t.smaa_depth]
-                .into_iter()
-                .chain(t.glow_x)
-                .chain(t.glow_y)
-            {
-                renderer.destroy_target(h);
-            }
-        }
+        self.drop_targets(renderer);
         if let Some(g) = self.geometry.take() {
             for b in [g.tri_pos, g.tri_uv, g.quad_pos, g.quad_uv, g.smaa_pos, g.smaa_uv] {
                 renderer.destroy_buffer(b);
@@ -259,41 +255,43 @@ impl PostChain {
         }
     }
 
+    fn drop_targets(&mut self, renderer: &mut Renderer) {
+        let Some(t) = self.targets.take() else { return };
+        let one = [
+            t.resolved,
+            t.normal,
+            t.depth,
+            t.a,
+            t.b,
+            t.usm,
+            t.edges,
+            t.weights,
+            t.history,
+            t.next_history,
+            t.frame_copy,
+            t.kept_frame,
+            t.water_copy,
+            t.water_mask,
+            t.water_mask_ms,
+            t.broken,
+            t.radial,
+            t.broken_depth,
+            t.wave,
+            t.smaa_depth,
+        ];
+        for h in one.into_iter().chain(t.occlusion).chain(t.lines).chain(t.glow_x).chain(t.glow_y) {
+            renderer.destroy_target(h);
+        }
+    }
+
+    /// The targets for a picture of this size. (Each takes memory only once a frame uses it.)
     fn targets(&mut self, renderer: &mut Renderer, w: u32, h: u32, msaa: u32) -> Option<Targets> {
         if let Some(t) = self.targets
             && t.size == (w, h, msaa)
         {
             return Some(t);
         }
-        if let Some(old) = self.targets.take() {
-            for t in [
-                old.resolved,
-                old.normal,
-                old.depth,
-                old.a,
-                old.b,
-                old.usm,
-                old.history,
-                old.next_history,
-                old.frame_copy,
-                old.kept_frame,
-                old.water_copy,
-                old.water_mask,
-                old.water_mask_ms,
-                old.broken,
-                old.radial,
-                old.wave,
-                old.broken_depth,
-                old.smaa_depth,
-            ]
-            .into_iter()
-            .chain(old.lines)
-            .chain(old.glow_x)
-            .chain(old.glow_y)
-            {
-                renderer.destroy_target(t);
-            }
-        }
+        self.drop_targets(renderer);
         let picture = renderer.picture_format();
         let mut make_in = |w: u32, h: u32, f: u32, samples: u32| {
             renderer
@@ -321,6 +319,9 @@ impl PostChain {
             a: make(w, h, picture)?,
             b: make(w, h, picture)?,
             usm: make(w, h, picture)?,
+            occlusion: [make(w, h, 28)?, make(w, h, 28)?],
+            edges: make(w, h, 28)?,
+            weights: make(w, h, 28)?,
             history: make(w, h, 10)?,
             next_history: make(w, h, 10)?,
             frame_copy: make(w, h, picture)?,
@@ -1392,6 +1393,7 @@ impl PostChain {
             );
             self.set("hdao", "g_ssao_edgeSharpness", floats(&[HDAO_EDGE]));
             let quad = Shape::Quad;
+            let [ao, other] = t.occlusion;
             self.pass(
                 vfs,
                 renderer,
@@ -1401,7 +1403,7 @@ impl PostChain {
                 "HDAO_BufferGen",
                 "hdao",
                 &[("g_depthTex", tex(t.depth)), ("g_normalTex", tex(t.normal))],
-                TargetRef::Target(t.a),
+                TargetRef::Target(ao),
                 None,
                 full,
                 quad,
@@ -1409,8 +1411,9 @@ impl PostChain {
                 an,
                 ops,
             );
+            ops.push(GameOp::Mark("occlusion's blur"));
             for _ in 0..HDAO_BLUR_ITERATIONS {
-                for (axis, src, dst) in [([1.0, 0.0], t.a, t.b), ([0.0, 1.0], t.b, t.a)] {
+                for (axis, src, dst) in [([1.0, 0.0], ao, other), ([0.0, 1.0], other, ao)] {
                     self.set(
                         "hdao",
                         "g_ssao_mainTex_TexelSize",
@@ -1444,7 +1447,7 @@ impl PostChain {
                 "hdao",
                 "HDAO_Combine",
                 "hdao",
-                &[("g_aoTex", tex(t.a)), ("g_mainTex", tex(t.resolved))],
+                &[("g_aoTex", tex(ao)), ("g_mainTex", tex(t.resolved))],
                 TargetRef::Target(t.b),
                 None,
                 full,
@@ -1785,7 +1788,7 @@ impl PostChain {
                 .into_iter()
                 .filter_map(|(n, h)| Some((n, ImageRef::Texture(h?))))
                 .collect();
-            ops.push(GameOp::ClearColor(TargetRef::Target(t.b), [0.0; 4]));
+            ops.push(GameOp::ClearColor(TargetRef::Target(t.edges), [0.0; 4]));
             ops.push(GameOp::ClearDepth(t.smaa_depth, 1.0, 0, 3));
             let with = |base: &[(&'static str, ImageRef)]| -> Vec<(&'static str, ImageRef)> {
                 base.iter().copied().chain(tables.iter().copied()).collect()
@@ -1800,7 +1803,7 @@ impl PostChain {
                 "ColorEdgeDetection",
                 "smaa",
                 &edge,
-                TargetRef::Target(t.b),
+                TargetRef::Target(t.edges),
                 Some(t.smaa_depth),
                 full,
                 Shape::SmaaQuad,
@@ -1808,8 +1811,8 @@ impl PostChain {
                 an,
                 ops,
             );
-            ops.push(GameOp::ClearColor(TargetRef::Target(t.a), [0.0; 4]));
-            let weights = with(&[("edgesTex", tex(t.b))]);
+            ops.push(GameOp::ClearColor(TargetRef::Target(t.weights), [0.0; 4]));
+            let weights = with(&[("edgesTex", tex(t.edges))]);
             self.pass(
                 vfs,
                 renderer,
@@ -1819,7 +1822,7 @@ impl PostChain {
                 "BlendingWeightCalculation",
                 "smaa",
                 &weights,
-                TargetRef::Target(t.a),
+                TargetRef::Target(t.weights),
                 Some(t.smaa_depth),
                 full,
                 Shape::SmaaQuad,
@@ -1827,7 +1830,7 @@ impl PostChain {
                 an,
                 ops,
             );
-            let blend = with(&[("colorTex", tex(t.resolved)), ("blendTex", tex(t.a))]);
+            let blend = with(&[("colorTex", tex(t.resolved)), ("blendTex", tex(t.weights))]);
             self.pass(
                 vfs,
                 renderer,
@@ -1884,26 +1887,28 @@ impl PostChain {
             }
         }
         ops.push(GameOp::Mark("brightness, to the screen"));
-        // Brightness.
-        self.set("bright", "g_brightPara", floats(&[s.brightness]));
-        self.pass(
-            vfs,
-            renderer,
-            programs,
-            game,
-            "brightnessshader",
-            "BrightBlend",
-            "bright",
-            &[("g_BrightTex", tex(t.resolved))],
-            TargetRef::Target(t.b),
-            None,
-            full,
-            Shape::Quad,
-            scene,
-            an,
-            ops,
-        );
-        std::mem::swap(&mut t.resolved, &mut t.b);
+        // Brightness (at the setting's 50 it adds nothing).
+        if s.brightness != 0.0 {
+            self.set("bright", "g_brightPara", floats(&[s.brightness]));
+            self.pass(
+                vfs,
+                renderer,
+                programs,
+                game,
+                "brightnessshader",
+                "BrightBlend",
+                "bright",
+                &[("g_BrightTex", tex(t.resolved))],
+                TargetRef::Target(t.b),
+                None,
+                full,
+                Shape::Quad,
+                scene,
+                an,
+                ops,
+            );
+            std::mem::swap(&mut t.resolved, &mut t.b);
+        }
         self.targets = Some(t);
         if !s.fades_in_scene {
             let m = TargetRef::Target(t.resolved);
