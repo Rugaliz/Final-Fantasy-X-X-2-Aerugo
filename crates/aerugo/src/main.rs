@@ -13,6 +13,7 @@ mod launcher;
 mod music_layer;
 mod options;
 mod phyre;
+mod savedir;
 mod scene;
 mod settings;
 mod settings_ui;

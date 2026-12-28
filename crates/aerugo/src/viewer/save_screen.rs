@@ -34,6 +34,7 @@ impl SaveFiles for Folder {
     }
 
     fn write(&mut self, n: usize, data: &[u8]) -> bool {
+        crate::savedir::before_write();
         let _ = std::fs::create_dir_all(&self.0);
         aerugo_sim::save::write_atomically(&self.path(n), data).is_ok()
     }

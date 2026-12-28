@@ -129,6 +129,8 @@ pub enum LauncherAction {
     OpenViewer,
     UseFolder(PathBuf),
     Rescan,
+    /// Copy the saves of Aerugo's own folder into the original game's.
+    BringSaves,
     Quit,
 }
 
@@ -214,6 +216,8 @@ pub struct Launcher {
     names: Names,
     reading: Option<Receiver<Found>>,
     picture: Option<egui::TextureId>,
+    /// How many saves are in Aerugo's own folder only.
+    left_saves: usize,
 }
 
 /// What the launcher draws with.
@@ -235,6 +239,11 @@ impl Launcher {
             None => l.show_launcher_page(),
         }
         l
+    }
+
+    /// The save folder was chosen, or saves were copied.
+    pub fn saves_changed(&mut self) {
+        self.left_saves = crate::savedir::left_behind().len();
     }
 
     fn show_launcher_page(&mut self) {
@@ -443,6 +452,8 @@ impl Launcher {
             }
         });
         ui.add_space(10.0);
+        self.saves(ui, shown.settings, action);
+        ui.add_space(10.0);
         ui.label(RichText::new("This window").size(16.0).strong());
         crate::settings_ui::row(ui, 0, "Text size", true, |ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(40.0);
@@ -474,10 +485,37 @@ impl Launcher {
             }
         });
         ui.add_space(6.0);
-        ui.label(weak(format!("Settings and saves: {}", aerugo_platform::user_dir().display())));
+        ui.label(weak(format!("Settings: {}", aerugo_platform::user_dir().display())));
         ui.label(weak(
             "In the game: Esc for the menu, F11 or Alt+Enter for full screen, F3 for frame times.".into(),
         ));
+    }
+}
+
+impl Launcher {
+    /// Where the saves are, and those left in Aerugo's own folder.
+    fn saves(&self, ui: &mut egui::Ui, settings: &mut Settings, action: &mut Option<LauncherAction>) {
+        let weak = |t: String| RichText::new(t).size(13.0).color(colours::WEAK);
+        ui.label(RichText::new("Saves of FINAL FANTASY X").size(16.0).strong());
+        let dir = aerugo_platform::saves_dir();
+        let whose = if dir == aerugo_platform::own_saves_dir() {
+            "Aerugo's own folder"
+        } else {
+            "the original game's folder, shared with it"
+        };
+        ui.add(egui::Label::new(weak(format!("{} ({whose})", dir.display()))).wrap());
+        crate::settings_ui::row(ui, 0, "Keep Aerugo's saves apart from the original's", true, |ui| {
+            ui.checkbox(&mut settings.game.own_saves, "");
+        });
+        if self.left_saves > 0 {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(weak(format!("{} more in Aerugo's own folder.", self.left_saves)));
+                let hint = "Each gets its number or the next free one: nothing is written over";
+                if ui.button("Copy them here").on_hover_text(hint).clicked() {
+                    *action = Some(LauncherAction::BringSaves);
+                }
+            });
+        }
     }
 }
 

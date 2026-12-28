@@ -255,6 +255,7 @@ impl App {
             cjk_fonts: false,
             renderer,
         };
+        app.choose_saves();
         if let Some(place) = opts.ffx2_field {
             app.open_game();
             if let Some(Err(e)) = app.ui.viewer.as_mut().map(|v| v.open_ffx2(&place)) {
@@ -662,6 +663,17 @@ impl App {
                             Some(format!("No game data found in {}", install.root.display()));
                     }
                     self.ui.launcher.set_install(install, InstallSource::Manual);
+                    self.choose_saves();
+                }
+                LauncherAction::BringSaves => {
+                    self.ui.launcher.notice = Some(match crate::savedir::bring_over() {
+                        Ok(b) if b.no_room > 0 => {
+                            format!("{} saves copied; {} found no free place", b.copied, b.no_room)
+                        }
+                        Ok(b) => format!("{} saves copied", b.copied),
+                        Err(e) => format!("The saves could not be copied: {e}"),
+                    });
+                    self.ui.launcher.saves_changed();
                 }
                 LauncherAction::Rescan => {
                     let found = crate::launcher::choose_install(
@@ -673,6 +685,7 @@ impl App {
                         Some((install, source)) => {
                             self.ui.launcher.notice = None;
                             self.ui.launcher.set_install(install, source);
+                            self.choose_saves();
                         }
                         None => {
                             self.ui.launcher.notice = Some("No install found in any Steam library.".into())
@@ -682,6 +695,13 @@ impl App {
                 LauncherAction::Quit => self.quit = true,
             },
         }
+    }
+
+    /// The folder the saves go to, by the game's place and the settings.
+    fn choose_saves(&mut self) {
+        let game = self.ui.launcher.current().map(|i| i.root.clone());
+        crate::savedir::select(game.as_deref(), self.ui.settings.game.own_saves);
+        self.ui.launcher.saves_changed();
     }
 
     /// Start a new game of FFX on the game screen.
@@ -727,6 +747,9 @@ impl App {
     fn apply_settings(&mut self) {
         let swap_changed = self.ui.settings.gamepad.swap_confirm != self.applied.gamepad.swap_confirm;
         self.ui.settings.sync_swap(swap_changed);
+        if self.ui.settings.game.own_saves != self.applied.game.own_saves {
+            self.choose_saves();
+        }
         let new = self.ui.settings.clone();
         let old = &self.applied;
         if new.window.fullscreen != old.window.fullscreen

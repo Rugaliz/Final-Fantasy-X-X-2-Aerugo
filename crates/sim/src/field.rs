@@ -5830,6 +5830,14 @@ impl Event {
         self.state.menu.filter(|m| m.open).map(|m| m.mode)
     }
 
+    /// The save or load screen has gone (8b3db0; 8b4ec0 with a file loaded): the scripts read whether one was
+    /// (TOMenuHelpSetExtMode(0, [18663c4]): the title goes back to its choice when none was).
+    pub fn leave_save_screen(&mut self, loaded: bool) {
+        self.state.menu_exit_value = 0;
+        self.state.globals.menu_value_fa = i32::from(loaded);
+        self.close_menu();
+    }
+
     /// Close the open menu; scripts go on with the next tick.
     /// (The results screen closes itself; a host that closes it has all it would have paid paid at once.)
     pub fn close_menu(&mut self) {

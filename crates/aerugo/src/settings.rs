@@ -148,6 +148,8 @@ pub struct GameSettings {
     /// Start at the title's New Game / Load Game choice: the opening screen, the logos and the credits scene before it
     /// are passed over (Aerugo's own).
     pub skip_intro: bool,
+    /// Save into Aerugo's own folder instead of the original game's.
+    pub own_saves: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -317,6 +319,7 @@ impl Default for GameSettings {
             text_language: "us".into(),
             key_bindings: default_bindings(),
             skip_intro: false,
+            own_saves: false,
         }
     }
 }

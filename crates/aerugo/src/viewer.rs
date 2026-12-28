@@ -171,7 +171,6 @@ impl Viewer {
         if skip_intro {
             v.field.go_to_title_menu();
         }
-        v.field.original_saves = field::original_save_dir(install.map(|i| i.root.as_path()));
         v.game = true;
         v
     }
@@ -214,9 +213,7 @@ impl Viewer {
 
     /// On the game screen, continue from a save file of the original release instead of the title.
     pub fn continue_from_steam(&mut self, data: &[u8]) -> Result<(), String> {
-        let original = self.field.original_saves.clone();
         self.field = FieldView::game_from_steam(self.field.language(), data)?;
-        self.field.original_saves = original;
         Ok(())
     }
 

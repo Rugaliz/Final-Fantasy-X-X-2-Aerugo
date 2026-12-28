@@ -126,8 +126,25 @@ pub fn set_portable(portable: bool) {
     PORTABLE.store(portable, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The folder of Aerugo's saves.
+pub fn portable() -> bool {
+    PORTABLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The folder chosen for the saves (none: Aerugo's own).
+static SAVES: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+/// The folder the game saves into and loads from.
 pub fn saves_dir() -> PathBuf {
+    let chosen = SAVES.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    chosen.unwrap_or_else(own_saves_dir)
+}
+
+pub fn set_saves_dir(dir: Option<PathBuf>) {
+    *SAVES.write().unwrap_or_else(std::sync::PoisonError::into_inner) = dir;
+}
+
+/// The folder of Aerugo's own saves.
+pub fn own_saves_dir() -> PathBuf {
     user_dir().join("saves")
 }
 
@@ -140,8 +157,7 @@ pub fn user_dir() -> PathBuf {
         .get_or_init(|| {
             let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from));
             let beside = exe.unwrap_or_else(|| PathBuf::from(".")).join(PORTABLE_FOLDER);
-            let portable = PORTABLE.load(std::sync::atomic::Ordering::Relaxed);
-            choose_dir(dirs::config_dir().filter(|_| !portable), beside)
+            choose_dir(dirs::config_dir().filter(|_| !portable()), beside)
         })
         .clone()
 }
@@ -150,7 +166,7 @@ pub fn user_dir() -> PathBuf {
 /// `~/.cache`; Windows: `%LOCALAPPDATA%`), else a folder of the settings'.
 pub fn cache_dir() -> PathBuf {
     let own = || user_dir().join("cache");
-    if PORTABLE.load(std::sync::atomic::Ordering::Relaxed) {
+    if portable() {
         return own();
     }
     match dirs::cache_dir().map(|d| d.join(FOLDER)) {
@@ -189,7 +205,7 @@ fn choose_dir(system: Option<PathBuf>, beside: PathBuf) -> PathBuf {
 }
 
 /// The folder made, and a file written into it and taken away again.
-fn writable(dir: &Path) -> std::io::Result<()> {
+pub fn writable(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let probe = dir.join(format!(".write-test-{}", std::process::id()));
     std::fs::write(&probe, b"")?;

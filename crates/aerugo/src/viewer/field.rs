@@ -245,10 +245,6 @@ pub struct FieldView {
     /// A save to put in place once its event is open.
     pending_restore: Option<Restore>,
     slot: u32,
-    /// The original game's save folder (its `FINAL FANTASY X` folder), when it was found.
-    pub original_saves: Option<std::path::PathBuf>,
-    /// The save sphere also writes into the original game's folder.
-    save_to_original: bool,
     import_path: String,
     /// The movie the scripts play, drawn over the field.
     movie: MoviePlayer,
@@ -563,8 +559,6 @@ impl FieldView {
             file_table: None,
             pending_restore: None,
             slot: 0,
-            original_saves: None,
-            save_to_original: false,
             import_path: String::new(),
             movie: MoviePlayer::new(),
             japanese_voices: false,
@@ -905,10 +899,10 @@ impl FieldView {
     /// The title's Load Game screen (game screen): the saved games; loading one goes on from where it was saved,
     /// Back returns to the title.
     fn load_menu(&mut self, ui: &mut egui::Ui) {
-        // Aerugo's saves (the remaster's file format, ffx_NNN, and older slotN.aesv files), then the original
-        // game's; read once while the screen is up.
+        // Aerugo's slotN.aesv files, the game's saves (ffx_NNN), then those in Aerugo's own folder that are not among them;
+        // read once while the screen is up.
         let slots = self.load_slots.take().unwrap_or_else(|| {
-            let dir = aerugo_platform::saves_dir();
+            let dir = aerugo_platform::own_saves_dir();
             let mut slots: Vec<(String, SaveGame)> = Vec::new();
             for n in 1..=9 {
                 if let Some(s) = std::fs::read(dir.join(format!("slot{n}.aesv")))
@@ -918,11 +912,11 @@ impl FieldView {
                     slots.push((format!("Aerugo slot {n}"), s));
                 }
             }
-            for (label, folder) in [("Aerugo", Some(dir.clone())), ("Original", self.original_saves.clone())]
-            {
-                let Some(folder) = folder else { continue };
-                for (name, save) in steam_saves(&folder) {
-                    slots.push((format!("{label} {name}"), save));
+            slots.extend(steam_saves(&aerugo_platform::saves_dir()));
+            let left = crate::savedir::left_behind();
+            for (name, save) in steam_saves(&dir) {
+                if left.iter().any(|f| f.ends_with(&name)) {
+                    slots.push((format!("Aerugo's own {name}"), save));
                 }
             }
             slots
@@ -986,7 +980,7 @@ impl FieldView {
             }
         } else if back {
             if let Some(s) = &mut self.session {
-                SimCommand::CloseMenu.apply(&mut s.event(), None);
+                s.event().leave_save_screen(false);
             }
         } else {
             self.load_slots = Some(slots);
@@ -1006,7 +1000,7 @@ impl FieldView {
                 menu_mode::kind(mode) == menu_mode::SAVE,
             );
             if self.save_screen.is_none() {
-                SimCommand::CloseMenu.apply(&mut event, None);
+                event.leave_save_screen(false);
                 return;
             }
         }
@@ -1026,10 +1020,11 @@ impl FieldView {
             Some(super::save_screen::Ended::AlbhedEnded) => self.save_screen = None,
             Some(super::save_screen::Ended::Closed) => {
                 self.save_screen = None;
-                SimCommand::CloseMenu.apply(&mut s.event(), None);
+                s.event().leave_save_screen(false);
             }
             Some(super::save_screen::Ended::Load(bytes)) => {
                 self.save_screen = None;
+                s.event().state.globals.menu_value_fa = 1;
                 match SaveGame::import_steam(aerugo_formats::Game::Ffx, &bytes) {
                     Ok(save) => self.restore(save),
                     Err(e) => log::error!("load: the file chosen does not read: {e}"),
@@ -1087,8 +1082,6 @@ impl FieldView {
         use aerugo_sim::field::menu_mode;
         use aerugo_sim::items;
         let slot = &mut self.slot;
-        let save_to_original = &mut self.save_to_original;
-        let original = self.original_saves.clone();
         let pad = self.pad.connected && !self.pad_covered && !self.pause_menu;
         let reported_menus = &mut self.reported_menus;
         let Some(s) = &mut self.session else { return };
@@ -1101,28 +1094,21 @@ impl FieldView {
             match menu_mode::kind(mode) {
                 menu_mode::SAVE => {
                     ui.label("Save sphere");
-                    ui.checkbox(save_to_original, "Also write into the original game's save folder");
                     ui.horizontal(|ui| {
                         ui.label("File ffx_");
-                        ui.add(egui::DragValue::new(slot).range(0..=999));
+                        ui.add(egui::DragValue::new(slot).range(0..=199));
                         if ui.button("Save").clicked() {
                             // The remaster's own file (its header and checksum); the counter goes up per save.
                             ev.state.globals.save_counter = ev.state.globals.save_counter.saturating_add(1);
                             let counter = ev.state.globals.save_counter;
                             let lang = ev.state.language_type.unwrap_or(0) as u8;
                             let bytes = ev.save().export_steam(counter, lang, &ev.state.globals.menu_party);
-                            let mut dirs = vec![aerugo_platform::saves_dir()];
-                            if *save_to_original && let Some(o) = original.clone() {
-                                dirs.push(o);
-                            }
-                            for dir in dirs {
-                                let path = dir.join(format!("ffx_{slot:03}"));
-                                let msg = match write_atomically(&path, &bytes) {
-                                    Ok(()) => format!("saved to {}", path.display()),
-                                    Err(e) => format!("save failed: {e}"),
-                                };
-                                s.notes.push(msg);
-                            }
+                            crate::savedir::before_write();
+                            let path = aerugo_platform::saves_dir().join(format!("ffx_{slot:03}"));
+                            s.notes.push(match write_atomically(&path, &bytes) {
+                                Ok(()) => format!("saved to {}", path.display()),
+                                Err(e) => format!("save failed: {e}"),
+                            });
                         }
                     });
                 }
@@ -1344,7 +1330,7 @@ impl FieldView {
         });
         let select_now = self.pad.buttons & bit::SELECT != 0;
         let select = select_now && !std::mem::replace(&mut self.select_before, select_now);
-        let path = aerugo_platform::saves_dir().join("quick.aesv");
+        let path = aerugo_platform::own_saves_dir().join("quick.aesv");
         let mut note = None;
         if (f6 || select)
             && movie_playing
@@ -2248,7 +2234,7 @@ impl FieldView {
         }
         ui.checkbox(&mut self.follow_jumps, "Follow map changes");
         // Saves: own container per slot; import of a Steam release save's image.
-        let dir = aerugo_platform::saves_dir();
+        let dir = aerugo_platform::own_saves_dir();
         let path = dir.join(format!("slot{}.aesv", self.slot));
         ui.horizontal(|ui| {
             ui.label("Slot");
@@ -3775,23 +3761,6 @@ fn steam_saves(dir: &std::path::Path) -> Vec<(String, SaveGame)> {
             }
         })
         .collect()
-}
-
-/// The original game's FFX save folder: Documents/SQUARE ENIX/FINAL FANTASY X&X-2 HD Remaster/FINAL FANTASY X, on
-/// Windows in the user's documents, under Proton in the game's compatdata prefix (app 359870) next to the library
-/// the game is installed in.
-pub fn original_save_dir(game_dir: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    let rel = ["SQUARE ENIX", "FINAL FANTASY X&X-2 HD Remaster", "FINAL FANTASY X"];
-    let mut candidates = Vec::new();
-    if cfg!(windows)
-        && let Some(d) = aerugo_platform::documents_dir()
-    {
-        candidates.push(d);
-    }
-    if let Some(steamapps) = game_dir.and_then(|g| g.parent()).and_then(std::path::Path::parent) {
-        candidates.push(steamapps.join("compatdata/359870/pfx/drive_c/users/steamuser/Documents"));
-    }
-    candidates.into_iter().map(|d| rel.iter().fold(d, |p, r| p.join(r))).find(|p| p.is_dir())
 }
 
 fn game_frame() -> egui::Frame {
