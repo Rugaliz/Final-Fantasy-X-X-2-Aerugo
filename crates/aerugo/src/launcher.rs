@@ -375,6 +375,14 @@ impl Launcher {
                     });
                 });
             });
+        if self.left_saves > 0 && self.notice.is_none() {
+            let text = format!(
+                "{} saves are still in Aerugo's own folder. Settings > Launcher copies them to the game's.",
+                self.left_saves
+            );
+            ui.add(egui::Label::new(RichText::new(text).size(13.0).color(colours::ORANGE)).wrap());
+            ui.add_space(6.0);
+        }
         if let Some(notice) = &self.notice {
             ui.add(egui::Label::new(RichText::new(notice).size(13.0).color(colours::ORANGE)).wrap());
             ui.add_space(6.0);
@@ -398,7 +406,7 @@ impl Launcher {
                 ("VIEWER & MODS".into(), 16.0),
                 ("models, textures, music, movies, export".into(), 12.0),
             ];
-            if glass_button(ui, "Viewer and mods", 48.0, ready, &lines).clicked() {
+            if glass_button(ui, "Viewer and mods", 44.0, ready, &lines).clicked() {
                 *action = Some(LauncherAction::OpenViewer);
             }
         });
@@ -664,7 +672,7 @@ fn game_button(ui: &mut egui::Ui, game: GameId, status: &EntryStatus) -> egui::R
     let mut lines: Vec<(String, f32)> = vec![(name.to_owned(), if part.is_some() { 17.0 } else { 20.0 })];
     lines.extend(part.map(|p| (p.to_owned(), 14.0)));
     lines.extend(note.map(|n| (n, 12.0)));
-    glass_button(ui, game.title(), 58.0, *status == EntryStatus::Ready, &lines)
+    glass_button(ui, game.title(), 53.0, *status == EntryStatus::Ready, &lines)
 }
 
 #[cfg(test)]
