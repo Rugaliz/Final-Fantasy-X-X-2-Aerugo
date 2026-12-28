@@ -100,6 +100,7 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(
         0x0121,
         Native::result(|g, c| {
+            super::steering_read(g, 12);
             let i = c.stack.pop_int().clamp(0, 0xd) as usize;
             Value::Int(i32::from(g.pad.analog[i]))
         }),
@@ -108,6 +109,7 @@ pub fn register(n: &mut Natives<FieldState>) {
     n.register(
         0x0122,
         Native::result(|g, c| {
+            super::steering_read(g, 12);
             let i = c.stack.pop_int();
             Value::Int(i32::from(g.pad.analog[if i < 0 { 0 } else { i.min(0xd) as usize }]))
         }),
@@ -117,6 +119,7 @@ pub fn register(n: &mut Natives<FieldState>) {
         0x0251,
         Native::result(|g, c| {
             let bit = c.stack.pop_int() as u32 & 31;
+            super::steering_read(g, bit);
             Value::Int(i32::from(g.pad.second_repeat & 0xffff & (1 << bit) != 0))
         }),
     );

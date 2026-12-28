@@ -235,8 +235,22 @@ impl Viewer {
         self.field.take_music_choice()
     }
 
+    /// The size of the message windows in percent.
+    pub fn set_text_size(&mut self, percent: u32) {
+        self.field.text_size = percent.clamp(50, 200);
+    }
+
+    pub fn set_skip_scenes(&mut self, how: crate::settings::SkipScenes) {
+        self.field.skip_scenes = how;
+    }
+
     /// The sound options.
     pub fn set_audio(&mut self, volumes: aerugo_audio::Volumes, japanese_voices: bool, original_music: bool) {
+        // (Nothing is heard of a scene that is being skipped.)
+        let volumes = match self.field.skipping() {
+            true => aerugo_audio::Volumes { master: 0.0, ..volumes },
+            false => volumes,
+        };
         if self.volumes != Some(volumes) {
             self.volumes = Some(volumes);
             if let Some(a) = &self.audio {

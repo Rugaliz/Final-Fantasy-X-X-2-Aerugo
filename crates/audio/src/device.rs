@@ -30,6 +30,7 @@ enum Command {
     Params(VoiceId, VoiceParams),
     Stop(VoiceId),
     StopAll,
+    StopPassing,
     Volumes(Volumes),
 }
 
@@ -57,6 +58,7 @@ impl AudioCallback<f32> for Callback {
                 Command::Params(id, p) => self.mixer.set_params(id, p),
                 Command::Stop(id) => self.mixer.stop(id),
                 Command::StopAll => self.mixer.stop_all(),
+                Command::StopPassing => self.mixer.stop_passing(),
                 Command::Volumes(v) => self.mixer.volumes = v,
             }
         }
@@ -134,6 +136,11 @@ impl AudioOutput {
 
     pub fn stop(&self, id: VoiceId) {
         let _ = self.commands.send(Command::Stop(id));
+    }
+
+    /// What plays once ends; loops go on.
+    pub fn stop_passing(&self) {
+        let _ = self.commands.send(Command::StopPassing);
     }
 
     pub fn stop_all(&self) {

@@ -153,6 +153,7 @@ pub struct GameSettings {
     /// Start at the title's New Game / Load Game choice: the opening screen, the logos and the credits scene before it
     /// are passed over (Aerugo's own).
     pub skip_intro: bool,
+    pub skip_scenes: SkipScenes,
     /// The size of the message windows and their texts in percent.
     pub text_size: u32,
     pub button_pictures: ButtonPictures,
@@ -196,6 +197,22 @@ pub enum Listening {
 
 impl Listening {
     pub const ALL: [Listening; 3] = [Listening::Stereo, Listening::Headphones, Listening::Surround];
+}
+
+/// How the story's scenes are skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SkipScenes {
+    Never,
+    /// By holding cancel.
+    #[default]
+    Hold,
+    /// By themselves (not the conversations the player starts).
+    Always,
+}
+
+impl SkipScenes {
+    pub const ALL: [SkipScenes; 3] = [SkipScenes::Never, SkipScenes::Hold, SkipScenes::Always];
 }
 
 /// Whose button pictures the texts show.
@@ -398,6 +415,7 @@ impl Default for GameSettings {
             text_size: 100,
             button_pictures: ButtonPictures::Automatic,
             skip_intro: false,
+            skip_scenes: SkipScenes::Hold,
             own_saves: false,
         }
     }

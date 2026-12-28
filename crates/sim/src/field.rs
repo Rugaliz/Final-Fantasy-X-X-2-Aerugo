@@ -49,6 +49,7 @@ pub mod sea_waves;
 pub mod second_view;
 pub mod shapes;
 pub mod ship_spray;
+pub mod skip;
 pub mod sound;
 pub mod sound_sets;
 pub mod sys_natives;
@@ -1314,6 +1315,13 @@ pub struct FieldState {
     /// What the save and load screens (0) or the battle code leave when they close (01fb reads it).
     pub menu_exit_value: i32,
     pub pad_released: u32,
+    /// The steps run, and the last one in which a script read the directions or the stick, and one in which it read the
+    /// presses (Aerugo's own, for [`skip`]).
+    pub ticks_run: u64,
+    pub steering_read: std::cell::Cell<u64>,
+    pub presses_read: std::cell::Cell<u64>,
+    /// The last step in which a script waited for a press, and the buttons it takes.
+    pub press_awaited: (u64, u32),
     /// The pad block's analog bytes and second word (0121 / 0122 / 0251).
     pub pad: pad::PadBlock,
     /// c007's map and entrance ([133085c], [1330860]; 0x17 and 0 from 88e8f3): where the event system's start
@@ -4390,6 +4398,7 @@ impl Event {
     }
 
     pub fn step(&mut self, input: Input) {
+        self.state.ticks_run += 1;
         // The random streams are seeded from the clock as the game starts (MsBattleInit), and by a new game (023d).
         self.state.input.clock = input.clock;
         if !self.arrived && !self.follows && input.clock != 0 {
@@ -4877,8 +4886,8 @@ impl Event {
         {
             let header = |at: usize| i32::from(self.vm.script.header_u16(at).unwrap_or(0));
             let gates = pause::Gates {
-                pressed: pad_word(&self.state),
-                held: held_word(&self.state),
+                pressed: pad_word_of(&self.state.input),
+                held: held_word_of(&self.state.input),
                 battle: self.state.battle.is_some(),
                 effect_idle: self
                     .state
@@ -4904,7 +4913,7 @@ impl Event {
         water::frame(&mut self.state, &mut self.vm.memory);
         let before = self.state.player.and_then(|p| self.state.actors.get(p)).map(|a| a.pos);
         // The block's press check before its workers (a press while a window waits sets the advance bit).
-        let pressed = pad_word(&self.state);
+        let pressed = pad_word_of(&self.state.input);
         msg_to::press(&mut self.state, pressed);
         let initialising = self.vm.phase == aerugo_script::vm::Phase::Init;
         guide_map::before_frame(&mut self.state);
@@ -8200,6 +8209,7 @@ pub(crate) fn motion_wait_done(has_body: bool, marker: u8) -> bool {
 
 /// The pad word the scripts read this tick.
 fn pad_word(g: &FieldState) -> u32 {
+    g.presses_read.set(g.ticks_run);
     pad_word_of(&g.input)
 }
 
@@ -8240,7 +8250,18 @@ pub(crate) fn pad_word_of(i: &Input) -> u32 {
 
 /// The held-buttons word the scripts read this tick.
 fn held_word(g: &FieldState) -> u32 {
-    if g.input.held != 0 || g.input.pad != 0 { g.input.held } else { pad_word(g) }
+    held_word_of(&g.input)
+}
+
+/// A script reads a held direction (or the whole word, or the stick): it is a game of its own.
+pub(crate) fn steering_read(g: &FieldState, bit: u32) {
+    if bit >= 12 {
+        g.steering_read.set(g.ticks_run);
+    }
+}
+
+fn held_word_of(i: &Input) -> u32 {
+    if i.held != 0 || i.pad != 0 { i.held } else { pad_word_of(i) }
 }
 
 /// Queries and settings about a worker's move, angles and the pad.
@@ -8308,7 +8329,8 @@ fn register_queries(n: &mut Natives<FieldState>) {
             // 85f600: done (5) once the bound pad's pressed word has the bits, else on waiting (0).
             init: Some(|_, c| c.scratch[0] = c.stack.pop_int()),
             wait: Some(|g, c| {
-                if pad_word(g) & (c.scratch[0] as u32) & 0xFFFF != 0 {
+                g.press_awaited = (g.ticks_run, c.scratch[0] as u32 & 0xFFFF);
+                if pad_word_of(&g.input) & (c.scratch[0] as u32) & 0xFFFF != 0 {
                     WAIT_DONE | aerugo_script::vm::WAIT_CONTINUE
                 } else {
                     0
@@ -8397,11 +8419,18 @@ fn register_queries(n: &mut Natives<FieldState>) {
         },
     );
     // Buttons held: the word and one bit of it; one bit of the pressed word as the pad gives it.
-    n.register(0x0044, Native::result(|g, _| Value::Int((held_word(g) & 0xFFFF) as i32)));
+    n.register(
+        0x0044,
+        Native::result(|g, _| {
+            steering_read(g, 12);
+            Value::Int((held_word(g) & 0xFFFF) as i32)
+        }),
+    );
     n.register(
         0x004C,
         Native::result(|g, c| {
             let bit = c.stack.pop_int() as u32 & 31;
+            steering_read(g, bit);
             Value::Int(i32::from(held_word(g) & 0xFFFF & (1 << bit) != 0))
         }),
     );
@@ -8411,6 +8440,7 @@ fn register_queries(n: &mut Natives<FieldState>) {
         0x0050,
         Native::result(|g, c| {
             let bit = c.stack.pop_int() as u32 & 31;
+            steering_read(g, bit);
             Value::Int(i32::from(held_word(g) & 0xFFFF & (1 << bit) != 0))
         }),
     );

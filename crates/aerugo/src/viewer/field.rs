@@ -274,6 +274,19 @@ pub struct FieldView {
     /// One of the game's full-screen menus is up.
     full_menu_up: bool,
     pub vibration: [u8; 2],
+    /// Scenes being skipped, and how the player wants it.
+    skip: crate::scene_skip::SceneSkip,
+    pub skip_scenes: crate::settings::SkipScenes,
+    /// The size of the message windows and their texts in percent.
+    pub text_size: u32,
+    /// When the skip began, for the log: the steps and the time.
+    skip_from: Option<(u64, Instant)>,
+    /// The time its steps and their sounds took.
+    skip_spent: [std::time::Duration; 2],
+    /// `AERUGO_FREE_SAVES=<dir>`: the save image written each time the player gets control back, and how often that was.
+    free_saves: (u32, bool),
+    /// Steps in a row in which the skipped scene only read the presses.
+    skip_waits: u32,
     /// The keyboard's keys held and the pad word they gave the frame before; the device used last (the input
     /// manager's +0xa8: a pad button sets it, a bound key with the pad idle clears it) and the pad's confirm
     /// button (the button pictures follow both).
@@ -556,6 +569,13 @@ impl FieldView {
                 .filter_map(|t| t.trim().parse().ok())
                 .collect(),
             esc_script_at: 0.0,
+            skip: Default::default(),
+            skip_scenes: Default::default(),
+            text_size: 100,
+            skip_from: None,
+            skip_spent: Default::default(),
+            free_saves: (0, false),
+            skip_waits: 0,
             file_table: None,
             pending_restore: None,
             slot: 0,
@@ -664,6 +684,145 @@ impl FieldView {
             return Some(s.event().state.windows.get(2).is_some_and(|w| w.atel_state == 2));
         }
         (s.path.ends_with(LOGOS_EVENT) || s.path.ends_with(CREDITS_EVENT)).then_some(false)
+    }
+
+    /// A scene is being skipped.
+    pub fn skipping(&self) -> bool {
+        self.skip.running()
+    }
+
+    /// Before a step of a scene that is skipped: its film cut short, and the buttons it waits for, now and then.
+    fn skipped_input(&mut self) -> Input {
+        let Some(s) = &self.session else { return Input::default() };
+        let mut event = s.event();
+        if event.movie_plays() {
+            event.skip_movie();
+        }
+        // (Never with nothing waiting: the press would start the next conversation.)
+        // (A scene that has read the presses for a minute without anything else coming of it waits for one.)
+        let press = match event.awaits_press() {
+            Some(p) if self.steps_run.is_multiple_of(3) => p,
+            None if event.reads_presses() && !event.state.user_control => {
+                self.skip_waits += 1;
+                if self.skip_waits > 1800 && self.skip_waits.is_multiple_of(30) { 0x20 } else { 0 }
+            }
+            _ => {
+                self.skip_waits = 0;
+                0
+            }
+        };
+        let confirm = press & 0x20 != 0;
+        let pad = if confirm { 0 } else { press };
+        let clock = self.clock_seed();
+        Input { confirm, pad, held: press, analog: self.pad.connected, clock, ..Input::default() }
+    }
+
+    /// The frame's watch over the scene: whether it is skipped from here, or up to here.
+    fn watch_scene(
+        &mut self,
+        audio: Option<&AudioOutput>,
+        ran: u32,
+        held: bool,
+        pressed: (bool, bool),
+        dt: f32,
+    ) {
+        use crate::settings::SkipScenes;
+        let before = self.skip.running();
+        if let Some(s) = self.session.as_ref().filter(|_| self.game && self.opening.is_none()) {
+            let flow = s.event().flow();
+            let (any, talks) = pressed;
+            if self.skip_scenes != SkipScenes::Never {
+                self.skip.watch(flow, held, any, dt);
+            }
+            self.free_save(flow);
+            if !before {
+                self.skip.observe(flow, ran, talks, self.skip_scenes == SkipScenes::Always);
+            }
+        }
+        self.skip_log(audio);
+    }
+
+    fn free_save(&mut self, flow: aerugo_sim::field::skip::Flow) {
+        let free = flow == aerugo_sim::field::skip::Flow::Free;
+        if free
+            && !std::mem::replace(&mut self.free_saves.1, free)
+            && let Ok(dir) = std::env::var("AERUGO_FREE_SAVES")
+            && let Some(s) = &self.session
+        {
+            let event = s.event();
+            let name = format!("{dir}/{:03}-{}.bin", self.free_saves.0, event.name);
+            self.free_saves.0 += 1;
+            if let Err(e) = std::fs::write(&name, event.save().image) {
+                log::warn!("{name}: {e}");
+            }
+        }
+        self.free_saves.1 = free;
+    }
+
+    fn skip_log(&mut self, audio: Option<&AudioOutput>) {
+        match (self.skip.running(), self.skip_from) {
+            (true, None) => {
+                self.skip_from = Some((self.steps_run, Instant::now()));
+                log::info!("scene: skipped from here");
+            }
+            (false, Some((steps, at))) => {
+                self.skip_from = None;
+                if let Some(a) = audio {
+                    a.stop_passing();
+                }
+                let flow = self.session.as_ref().map(|s| s.event().flow());
+                let steps = self.steps_run - steps;
+                let seconds = at.elapsed().as_secs_f32();
+                let [game, sound] = std::mem::take(&mut self.skip_spent).map(|d| d.as_secs_f32());
+                log::info!(
+                    "scene: {:.0} s of it skipped in {seconds:.1} s ({game:.1} the game, {sound:.1} its sounds), \
+                     now {flow:?}",
+                    steps as f32 / 30.0
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// What stands on the screen while a scene is skipped, and the line about holding cancel.
+    fn paint_skip(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let of = |words: [&'static str; 5]| match self.lang {
+            Language::French => words[1],
+            Language::Spanish => words[2],
+            Language::German => words[3],
+            Language::Italian => words[4],
+            _ => words[0],
+        };
+        let size = (rect.height() * 0.026).max(13.0);
+        let corner = rect.right_bottom() - egui::vec2(size * 1.6, size * 1.6);
+        let font = egui::FontId::proportional(size);
+        let white = |a: u8| egui::Color32::from_white_alpha(a);
+        let place = |r: egui::Rect| r.expand2(egui::vec2(size * 0.6, size * 0.35));
+        if self.skip.running() {
+            let words = [
+                "Skipping the scene…",
+                "Scène passée…",
+                "Saltando la escena…",
+                "Szene wird übersprungen…",
+                "Scena saltata…",
+            ];
+            ui.painter().text(corner, egui::Align2::RIGHT_BOTTOM, of(words), font, white(170));
+        } else if let Some(far) = self.skip.hint() {
+            let words = [
+                "Hold cancel to skip the scene",
+                "Maintenir annuler pour passer la scène",
+                "Mantén cancelar para saltar la escena",
+                "Abbrechen halten, um die Szene zu überspringen",
+                "Tieni premuto annulla per saltare la scena",
+            ];
+            let text = ui.painter().layout_no_wrap(of(words).to_owned(), font, white(230));
+            let at = egui::Rect::from_min_size(corner - text.size(), text.size());
+            let plate = place(at);
+            ui.painter().rect_filled(plate, size * 0.3, egui::Color32::from_black_alpha(150));
+            let done = egui::Rect::from_min_size(plate.min, egui::vec2(plate.width() * far, plate.height()));
+            ui.painter().rect_filled(done, size * 0.3, white(60));
+            ui.painter().galley(at.min, text, white(230));
+        }
     }
 
     pub fn takes_start(&self) -> bool {
@@ -1584,6 +1743,7 @@ impl FieldView {
         } else {
             (stick, confirm_now, alt_now, cancel_now)
         };
+        let (any_button, talks) = (now != 0, confirm_now || alt_now);
         self.confirm |= confirm_now;
         self.alt |= alt_now;
         self.cancel |= cancel_now;
@@ -1648,11 +1808,16 @@ impl FieldView {
         // The steps on a thread of their own (asked for, on the game screen, and not in a scripted or
         // fast-forward run): this frame only runs a new scene's first step itself (before its first draw), hands
         // the thread the buttons and takes in what it has published.
+        let skipping = self.skip.running() && !self.paused && !self.pause_menu;
         let threaded = self.sim_thread
+            && !skipping
             && self.game
             && self.scripted.is_none()
             && self.turbo.is_none()
             && !self.to_title_menu;
+        if skipping && let Some(t) = &self.stepper {
+            t.set_running(false);
+        }
         let steps = if threaded { u32::from(unstepped && !self.paused && !self.pause_menu) } else { steps };
         // While the opening plays the game takes no steps (initscene's loop only draws it): a movie frame for each
         // of the clock's.
@@ -1682,7 +1847,10 @@ impl FieldView {
             && self.turbo.is_none()
             && self.opening.is_none()
             && self.session.as_ref().is_some_and(|s| s.ahead.is_none());
-        let mut steps = steps;
+        // (A scene is skipped for a part of the frame, however many steps that makes.)
+        let skip_until = skipping.then(|| Instant::now() + std::time::Duration::from_millis(60));
+        let mut steps = if skipping { u32::MAX - 1 } else { steps };
+        let steps_before = self.steps_run;
         if steps > 0
             && let Some(s) = &mut self.session
             && let Some(ahead) = s.ahead.take()
@@ -1691,6 +1859,12 @@ impl FieldView {
             steps -= 1;
         }
         for _ in 0..steps + u32::from(early) {
+            if let Some(until) = skip_until {
+                let left = self.session.as_ref().is_some_and(|s| s.event().state.jump.is_none());
+                if !left || !self.skip.running() || self.pending_open.is_some() || Instant::now() >= until {
+                    break;
+                }
+            }
             // (The title's choice is up, or another event opens: the fast way ends on that very step.)
             if self.to_title_menu && (self.title_way() != Some(false) || self.pending_open.is_some()) {
                 break;
@@ -1700,6 +1874,7 @@ impl FieldView {
             if let Some(s) = &mut self.session {
                 self.previous = match self.turbo {
                     Some(_) => None,
+                    None if skipping => None,
                     None => Some(s.snapshot.take().unwrap_or_else(|| {
                         Arc::new(crate::snapshot::FrameSnapshot::of(
                             &s.event.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -1843,6 +2018,7 @@ impl FieldView {
                 analog: self.pad.connected,
                 clock: self.clock_seed(),
             };
+            let input = if skipping { self.skipped_input() } else { input };
             let started = Instant::now();
             self.tick(input, vfs);
             if let Some(s) = &mut self.session {
@@ -1856,7 +2032,16 @@ impl FieldView {
             }
             crate::phyre::slow("a game step", "", started);
             self.steps_run += 1;
+            let stepped = Instant::now();
             self.sound_step(vfs, audio, 1);
+            if skipping {
+                self.skip_spent[0] += stepped - started;
+                self.skip_spent[1] += stepped.elapsed();
+            }
+            if skipping && let Some(s) = &self.session {
+                let flow = s.event().flow();
+                self.skip.observe(flow, 1, false, false);
+            }
         }
         if threaded {
             let clock = self.clock_seed();
@@ -1905,6 +2090,9 @@ impl FieldView {
                 self.sound_step(vfs, audio, ran.min(4) as u32);
             }
         }
+        let ran = (self.steps_run - steps_before) as u32;
+        let cancel_held = (pad_held | keys_word) & bit::CANCEL != 0;
+        self.watch_scene(audio, ran, cancel_held, (any_button, talks), elapsed.as_secs_f32().min(0.1));
         self.sync_movie(vfs, renderer, audio);
         // The pause screen: what the game's pause told it, then its frames (one a clock tick, shown or not).
         if let (Some(view), Some(s)) = (&mut self.pause_screen, &self.session) {
@@ -1936,7 +2124,7 @@ impl FieldView {
         // What the windows read of the game after the frame's steps.
         let mut host =
             self.session.as_ref().map(|s| crate::snapshot::HostView::of(&s.event())).unwrap_or_default();
-        self.vibration = if self.pause_menu { [0; 2] } else { host.vibration };
+        self.vibration = if self.pause_menu || self.skip.running() { [0; 2] } else { host.vibration };
         self.count_play_time();
         self.full_menu_up = host.open_menu.is_some();
         self.menu_up = host.open_menu.is_some()
@@ -2112,7 +2300,15 @@ impl FieldView {
             if shown != rect {
                 ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
             }
-            ui.scope_builder(egui::UiBuilder::new().max_rect(shown), |ui| self.viewport(ui, vfs, renderer));
+            // (Nothing of a scene that is skipped is drawn, nor loaded to be drawn.)
+            if self.skip.running() {
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+            } else {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(shown), |ui| {
+                    self.viewport(ui, vfs, renderer)
+                });
+            }
+            self.paint_skip(ui, shown);
         });
         // (The app's own pause menu is off the game screen: the Esc menu stands there.)
         if self.pause_menu && !self.game {
@@ -3057,6 +3253,7 @@ impl FieldView {
                             None => self.started.elapsed().as_secs_f32(),
                         },
                         icons,
+                        self.text_size,
                         &|p| {
                             // (The remaster projects the point and keeps whole pixels of the screen.)
                             let hd = scene.view * glam::Vec4::new(-p[0], -p[1], p[2], 1.0);
@@ -3299,8 +3496,16 @@ impl FieldView {
                                 Some(_) => self.steps_run as f32 / 30.0,
                                 None => self.started.elapsed().as_secs_f32(),
                             };
-                            drawn_windows =
-                                message_windows(&mut windows, layer2d, font, &metrics, lang, time, icons);
+                            drawn_windows = message_windows(
+                                &mut windows,
+                                layer2d,
+                                font,
+                                &metrics,
+                                lang,
+                                time,
+                                icons,
+                                self.text_size,
+                            );
                             let windows = self.glides.show("lesson windows", windows, glide);
                             s.ui.draw(
                                 vfs,
@@ -3502,9 +3707,6 @@ fn centred_16_9(px: (u32, u32)) -> (u32, u32) {
 
 /// A map change in the save image: word 0 is the event, word 2 the one before; byte 0xC the entrance, 0xD the one
 /// before.
-/// The size of the message windows and their texts in percent (the setting).
-pub static TEXT_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
-
 /// The room a window takes: its frame with its text (x0, y0, x1, y1 in PS2 units).
 fn window_box(d: &aerugo_sim::msgwin::WindowDraw<'_>) -> [f32; 4] {
     let t = d.placement.text;
@@ -3552,6 +3754,7 @@ fn larger(
 }
 
 /// The message windows' frames and texts (TODrawMessageWindow); which windows those are.
+#[allow(clippy::too_many_arguments)]
 fn message_windows(
     canvas: &mut aerugo_sim::ui2d::Canvas,
     layer2d: &crate::snapshot::Layer2dSnapshot,
@@ -3560,6 +3763,7 @@ fn message_windows(
     lang: Language,
     time: f32,
     icons: aerugo_sim::button_icons::ButtonIcons,
+    text_size: u32,
 ) -> Vec<usize> {
     use aerugo_sim::msgwin;
     if let Some(pieces) = &layer2d.ffx2_windows {
@@ -3572,7 +3776,6 @@ fn message_windows(
     let mut drawn = Vec::new();
     let drawn = &mut drawn;
     let mut wanted = Vec::new();
-    let text_size = TEXT_SIZE.load(std::sync::atomic::Ordering::Relaxed);
     for w in &layer2d.windows {
         if w.text_hidden || !(w.frame_on || w.text_on) {
             continue;
@@ -3700,6 +3903,7 @@ fn message_canvas(
     lang: Language,
     time: f32,
     icons: aerugo_sim::button_icons::ButtonIcons,
+    text_size: u32,
     project: &dyn Fn([f32; 3]) -> Option<[f32; 2]>,
 ) -> (aerugo_sim::ui2d::Canvas, Vec<usize>) {
     use aerugo_sim::msgwin;
@@ -3733,7 +3937,7 @@ fn message_canvas(
     // drawn after the grid's own layers.
     let grid_up = layer2d.main_menu.as_ref().is_some_and(|m| m.sphere_grid.is_some());
     if !layer2d.windows_over_menu {
-        drawn = message_windows(&mut canvas, layer2d, font, &metrics, lang, time, icons);
+        drawn = message_windows(&mut canvas, layer2d, font, &metrics, lang, time, icons, text_size);
     }
     if let Some(menu) = &layer2d.main_menu {
         let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };
@@ -3744,7 +3948,7 @@ fn message_canvas(
         aerugo_sim::results::draw::draw(&mut canvas, results, font);
     }
     if layer2d.windows_over_menu && !grid_up {
-        drawn = message_windows(&mut canvas, layer2d, font, &metrics, lang, time, icons);
+        drawn = message_windows(&mut canvas, layer2d, font, &metrics, lang, time, icons, text_size);
     }
     if let Some(help) = &layer2d.help {
         let font = aerugo_sim::menu_text::MenuFont { font, metrics: &metrics, icons };

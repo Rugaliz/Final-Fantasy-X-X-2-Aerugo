@@ -45,6 +45,7 @@ pub enum Id {
     TextLanguage,
     TextSize,
     SkipIntro,
+    SkipScenes,
     Vibration,
     SwapConfirm,
     ButtonPictures,
@@ -92,8 +93,16 @@ const PICTURE: [Id; 13] = [
     DeepColour,
 ];
 const SOUND: [Id; 9] = [Mute, Master, Music, Effects, Voices, Soundtrack, Id::Listening, Night, MuteAway];
-const GAME: [Id; 7] =
-    [Id::VoiceLanguage, TextLanguage, TextSize, SkipIntro, Vibration, SwapConfirm, Id::ButtonPictures];
+const GAME: [Id; 8] = [
+    Id::VoiceLanguage,
+    TextLanguage,
+    TextSize,
+    SkipIntro,
+    Id::SkipScenes,
+    Vibration,
+    SwapConfirm,
+    Id::ButtonPictures,
+];
 
 impl Section {
     pub fn ids(self) -> &'static [Id] {
@@ -343,6 +352,10 @@ impl Id {
                     "Salta loghi e intro",
                 ],
             ),
+            Id::SkipScenes => ours(
+                "Skip cutscenes",
+                ["Passer les scènes", "Saltar escenas", "Szenen überspringen", "Salta le scene"],
+            ),
             Vibration => ours("Vibration", ["Vibrations", "Vibración", "Vibration", "Vibrazione"]),
             SwapConfirm => ours(
                 "Confirm with the right button",
@@ -556,6 +569,15 @@ impl Id {
                     "Inizia da Nuova partita / Carica.",
                 ],
             ),
+            Id::SkipScenes => ours(
+                "The story goes on as if you had watched. Choices, battles and small games still wait for you.",
+                [
+                    "L'histoire continue comme si vous aviez regardé. Choix, combats et mini-jeux vous attendent.",
+                    "La historia sigue como si la hubieras visto. Elecciones, combates y minijuegos te esperan.",
+                    "Die Geschichte geht weiter wie gesehen. Auswahl, Kämpfe und kleine Spiele warten auf dich.",
+                    "La storia prosegue come se l'avessi vista. Scelte, battaglie e minigiochi ti aspettano.",
+                ],
+            ),
             Vibration => ours(
                 "The gamepad's motors.",
                 [
@@ -594,6 +616,19 @@ impl Id {
             TextSize => {
                 with_own(&TEXT_SIZES, s.game.text_size).iter().map(|p| same(format!("{p}%"))).collect()
             }
+            Id::SkipScenes => vec![
+                ours("Never", ["Jamais", "Nunca", "Nie", "Mai"]),
+                ours(
+                    "By holding cancel",
+                    [
+                        "En maintenant annuler",
+                        "Manteniendo cancelar",
+                        "Abbrechen gedrückt halten",
+                        "Tenendo premuto annulla",
+                    ],
+                ),
+                ours("Always", ["Toujours", "Siempre", "Immer", "Sempre"]),
+            ],
             Id::ButtonPictures => vec![
                 ours("Automatic", ["Automatique", "Automática", "Automatisch", "Automatica"]),
                 ours("Keyboard", ["Clavier", "Teclado", "Tastatur", "Tastiera"]),
@@ -711,6 +746,7 @@ impl Id {
             Night => i32::from(a.night),
             TextSize => exact(&with_own(&TEXT_SIZES, s.game.text_size), s.game.text_size),
             Id::ButtonPictures => s.game.button_pictures as i32,
+            Id::SkipScenes => s.game.skip_scenes as i32,
             Master => a.master.min(100) as i32,
             Music => a.music.min(100) as i32,
             Effects => a.sfx.min(100) as i32,
@@ -785,6 +821,7 @@ impl Id {
             Id::Listening => s.audio.output = crate::settings::Listening::ALL[at.min(2)],
             Night => s.audio.night = on,
             TextSize => s.game.text_size = step(&with_own(&TEXT_SIZES, offered.game.text_size)),
+            Id::SkipScenes => s.game.skip_scenes = crate::settings::SkipScenes::ALL[at.min(2)],
             Id::ButtonPictures => s.game.button_pictures = crate::settings::ButtonPictures::ALL[at.min(3)],
             Master => s.audio.master = bar,
             Music => s.audio.music = bar,

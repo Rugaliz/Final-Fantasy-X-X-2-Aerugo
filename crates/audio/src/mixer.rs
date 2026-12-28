@@ -338,6 +338,13 @@ impl Mixer {
         self.streams.iter_mut().filter(|v| v.id == id).for_each(|v| v.ending = true);
     }
 
+    /// What plays once is over (a scene was skipped); loops go on.
+    pub fn stop_passing(&mut self) {
+        let passing = |v: &Voice| !(v.params.looping && v.sound.looping.is_some());
+        let ids: Vec<VoiceId> = self.voices.iter().filter(|v| passing(v)).map(|v| v.id).collect();
+        ids.into_iter().for_each(|id| self.stop(id));
+    }
+
     pub fn stop_all(&mut self) {
         self.voices.clear();
         self.streams.clear();

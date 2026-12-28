@@ -20,6 +20,7 @@ mod options;
 mod phyre;
 mod savedir;
 mod scene;
+mod scene_skip;
 mod settings;
 mod settings_ui;
 mod sfx_layer;
