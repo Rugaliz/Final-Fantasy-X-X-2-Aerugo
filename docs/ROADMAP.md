@@ -16,4 +16,4 @@ Each milestone ends with something that runs.
 | M9 1.0 | Polish, rebinding, performance at 8K / 240 Hz, packaging | A release |
 
 Resolution, aspect ratio and frame-rate independence are part of the design from M0, not added at the end.
-Modern rendering options, audio enhancements and mod support come after 1.0.
+Modern rendering options and audio enhancements come after 1.0. Mods are supported already ([MODDING.md](MODDING.md)).

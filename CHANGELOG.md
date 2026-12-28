@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Mods:** textures (PNG, DDS), models and animations (glTF), sounds and music (WAV, OGG), movies, and the game's balance as
+  spreadsheets, from folders or zip files. Mods made for the original's External File Loader work too. See
+  [docs/MODDING.md](docs/MODDING.md).
+- **Viewer & Mods** in the launcher: the game's models with their animations, textures, music and sounds, movies, maps and tables,
+  with buttons to export them.
+- **Saves are shared with the original game:** Aerugo uses its save folder (also Steam's on Linux), after making a copy of what is
+  in it. The launcher brings earlier Aerugo saves over, without writing over any.
+- The title screen has its band of fire and water.
+- Fixed: leaving the load screen on the title led to an empty map with the menu.
+
 ## 0.1.0 (2026-12-28)
 
 The first release. You need your own copy of the Steam release of *FINAL FANTASY X/X-2 HD Remaster*; Aerugo contains no
