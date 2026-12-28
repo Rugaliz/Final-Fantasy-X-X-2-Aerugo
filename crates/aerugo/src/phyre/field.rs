@@ -2705,7 +2705,7 @@ impl FieldRenderer {
                 false => Vec::new(),
             };
             let main = post.and_then(|p| p.main_light);
-            let told = super::rays::told(scene, choices, main, scenery_light, &glows);
+            let told = super::rays::told(scene, choices, main, (ray_shadows, scenery_light), &glows);
             Box::new(aerugo_gfx::rays::RayFrame { instances: ray_instances, told })
         });
         super::jobs::flush();

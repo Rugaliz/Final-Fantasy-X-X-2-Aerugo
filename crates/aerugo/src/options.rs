@@ -531,12 +531,12 @@ impl Id {
                 ],
             ),
             RayShadows => ours(
-                "Characters cast their true shadows, in place of ambient occlusion and contact shadows.",
+                "Characters cast their true shadows. The full ambient occlusion comes with it.",
                 [
-                    "Les vraies ombres des personnages, à la place de l'occlusion et des ombres de contact.",
-                    "Las sombras reales de los personajes, en lugar de la oclusión y las sombras de contacto.",
-                    "Echte Schatten der Figuren anstelle von Umgebungsverdeckung und Kontaktschatten.",
-                    "Le vere ombre dei personaggi, al posto dell'occlusione e delle ombre di contatto.",
+                    "Les vraies ombres des personnages. L'occlusion ambiante complète en fait partie.",
+                    "Las sombras reales de los personajes. Incluye la oclusión ambiental completa.",
+                    "Echte Schatten der Figuren. Die volle Umgebungsverdeckung gehört dazu.",
+                    "Le vere ombre dei personaggi. Include l'occlusione ambientale completa.",
                 ],
             ),
             RayColours => ours(

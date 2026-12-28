@@ -4,7 +4,8 @@
 
 - **Ray tracing,** four settings, all off by default, for graphics cards that can do it. The scenery keeps its painted look:
   - *Shadows:* characters throw the shadow of their whole body along the ground, away from the scene's light, and shade
-    themselves and each other. Where the painting is in shade already, nothing is darkened twice.
+    themselves and each other. Where the painting is in shade already, nothing is darkened twice. The full ambient occlusion
+    comes with it.
   - *Surroundings:* the colours around a character tint it; how bright it is does not change.
   - *Magic light:* spells and other magic light up what is around them, and characters stand in the way of that light.
   - *Reflections:* water also mirrors what is off the screen, and shiny metal shows the room it is in.

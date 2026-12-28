@@ -129,10 +129,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var open = 1.0;
     var tint = vec3<f32>(1.0);
     let coloured = character && scene.reach.w > 0.0;
-    if (scene.reach.y > 0.0 || coloured) {
+    if (scene.reach.y > 0.0 && (character || scene.on_scenery.w > 0.0) || coloured) {
         let sides = across(faced);
         let looks = select(LOOKS / 2, LOOKS, character);
-        let far = select(scene.reach.x, scene.reach.z, coloured);
+        let far = select(select(scene.reach.x * 0.35, scene.reach.x, character), scene.reach.z, coloured);
+        // (To the ground only characters matter.)
+        let whom = select(CHARACTER, CHARACTER | SCENERY, character);
         var near = 0.0;
         var colour = vec3<f32>(0.0);
         var seen = 0.0;
@@ -143,14 +145,18 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             if (dot(way, flat_faced) <= 0.0) {
                 continue;
             }
-            let m = meet(from_here, way, far, CHARACTER | SCENERY, 4.0);
+            let m = meet(from_here, way, far, whom, 4.0);
             if (m.far < 0.0) {
                 continue;
             }
-            let k = clamp(1.0 - m.far / scene.reach.x, 0.0, 1.0);
-            // (Less where scenery shades scenery: that is painted already. What lies right on it, a sleeve on an arm, is no shade.)
-            near += k * k * (3.0 - 2.0 * k) * smoothstep(0.05, 0.5, m.far)
-                * select(0.45, 1.0, character || m.who == CHARACTER);
+            // The wide shade only: what is close by, folds and corners, `occlude.comp` sees far better. On the ground just what a
+            // character takes, the rest is painted.
+            let wide = m.far / scene.reach.x;
+            if (character) {
+                near += smoothstep(0.06, 0.25, wide) * (1.0 - smoothstep(0.35, 1.0, wide)) * select(0.5, 1.0, m.who == CHARACTER);
+            } else {
+                near += 1.0 - smoothstep(0.0, 0.35, wide);
+            }
             if (coloured && m.who == SCENERY) {
                 // (What is far off gives less.)
                 let w = 1.0 - smoothstep(0.3, 1.0, m.far / far);

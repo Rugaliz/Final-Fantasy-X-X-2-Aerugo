@@ -309,12 +309,12 @@ fn corners(places: &[Vec3], t: &[u16]) -> Option<[Vec3; 3]> {
 /// strong occlusion is, how far off colours come from and how strong, how strong magic shines.
 const SHADOW_ON_CHARACTERS: f32 = 0.42;
 const SHADOW_ON_SCENERY: f32 = 0.6;
-const SHADOW_RIGHT_UNDER: f32 = 0.85;
+const SHADOW_RIGHT_UNDER: f32 = 0.65;
 const SHADOW_REACH: f32 = 60.0;
 /// How steep the light on the ground is at least (the tangent).
 const LOWEST_LIGHT: f32 = 0.9;
-const OCCLUSION_REACH: f32 = 5.0;
-const OCCLUSION: f32 = 0.6;
+const OCCLUSION_REACH: f32 = 16.0;
+const OCCLUSION: f32 = 0.4;
 const COLOUR_REACH: f32 = 45.0;
 const COLOUR: f32 = 0.85;
 const MAGIC: f32 = 0.9;
@@ -324,7 +324,7 @@ pub fn told(
     scene: &SceneConstants,
     rays: RayChoices,
     main_light: Option<[f32; 3]>,
-    scenery_light: Option<Vec3>,
+    (ground, scenery_light): (bool, Option<Vec3>),
     glows: &[Glow],
 ) -> Vec<u8> {
     let p = scene.projection;
@@ -332,6 +332,8 @@ pub fn told(
     let fog = scene.fog_far > scene.fog_near && scene.fog_far > 0.0;
     let (near, far) = if fog { (scene.fog_near.max(0.0), scene.fog_far) } else { (2000.0, 4000.0) };
     let dark = |d: f32| if rays.shadows { d } else { 0.0 };
+    // (A painted map is a picture: nothing is thrown on it.)
+    let on_it = |d: f32| if ground { dark(d) } else { 0.0 };
     let main = main_light.map_or([0.0; 4], |l| {
         Vec3::from(l).normalize_or(Vec3::Y).extend(dark(SHADOW_ON_CHARACTERS)).to_array()
     });
@@ -352,10 +354,10 @@ pub fn told(
         [p.x_axis.x, p.y_axis.y, p.z_axis.x, p.z_axis.y],
         [scene.near, scene.far, near, far],
         main,
-        on_ground.normalize_or(Vec3::Y).extend(dark(SHADOW_ON_SCENERY)).to_array(),
+        on_ground.normalize_or(Vec3::Y).extend(on_it(SHADOW_ON_SCENERY)).to_array(),
         [OCCLUSION_REACH, dark(OCCLUSION), COLOUR_REACH, if rays.colours { COLOUR } else { 0.0 }],
         [SHADOW_REACH, magic as f32, MAGIC, f32::from(u8::from(show))],
-        [0.0, 1.0, 0.0, dark(SHADOW_RIGHT_UNDER)],
+        [0.0, 1.0, 0.0, on_it(SHADOW_RIGHT_UNDER)],
     ]);
     for g in glows.iter().take(magic) {
         v.push(g.place.extend(g.far).to_array());

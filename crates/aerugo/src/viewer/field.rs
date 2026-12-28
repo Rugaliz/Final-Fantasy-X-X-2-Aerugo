@@ -3124,9 +3124,10 @@ impl FieldView {
         let rays = crate::phyre::rays::RayChoices { shadows, colours, magic, mirrors };
         crate::phyre::rays::want(rays.any());
         let post = crate::phyre::post::PostSettings {
-            // (The rays' shadows and occlusion take the place of the ones guessed from the screen.)
+            // (With the rays' shadows the fine shade in folds and corners is always the full occlusion's: rays are too few for it.
+            // They tell the wide one, and take the contact shadows' place.)
             hdao: if hdao > 3 || rays.shadows { 0 } else { hdao },
-            own_occlusion: hdao > 3 && !rays.shadows,
+            own_occlusion: hdao > 3 || rays.shadows,
             contact_shadows: picture.contact_shadows && !rays.shadows,
             reflections: picture.reflections || rays.mirrors,
             rays,
