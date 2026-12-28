@@ -9,6 +9,7 @@
   with buttons to export them.
 - **Saves are shared with the original game:** Aerugo uses its save folder (also Steam's on Linux), after making a copy of what is
   in it. The launcher brings earlier Aerugo saves over, without writing over any.
+- **Sharp upscaling**, off by default: with a 3D resolution below 100% the picture is enlarged with its edges kept.
 - The title screen has its band of fire and water.
 - Fixed: leaving the load screen on the title led to an empty map with the menu.
 

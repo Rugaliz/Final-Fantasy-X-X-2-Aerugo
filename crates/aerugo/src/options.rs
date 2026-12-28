@@ -16,6 +16,7 @@ pub enum Id {
     FrameLimit,
     KeepWide,
     RenderScale,
+    Upscale,
     Brightness,
     Preset,
     TextureQuality,
@@ -67,7 +68,8 @@ impl Section {
 
 use Id::*;
 
-const DISPLAY: [Id; 7] = [WindowSize, FullScreen, Sync, FrameLimit, KeepWide, RenderScale, Brightness];
+const DISPLAY: [Id; 8] =
+    [WindowSize, FullScreen, Sync, FrameLimit, KeepWide, RenderScale, Upscale, Brightness];
 const PICTURE: [Id; 13] = [
     Id::Preset,
     TextureQuality,
@@ -242,6 +244,10 @@ impl Id {
             RenderScale => {
                 ours("3D resolution", ["Résolution 3D", "Resolución 3D", "3D-Auflösung", "Risoluzione 3D"])
             }
+            Upscale => ours(
+                "Sharp upscaling",
+                ["Agrandissement net", "Ampliación nítida", "Scharfes Hochskalieren", "Ingrandimento nitido"],
+            ),
             Brightness => line("Brightness", 0x238),
             Id::Preset => ours(
                 "Quality preset",
@@ -347,6 +353,15 @@ impl Id {
                     "Tamaño de la imagen 3D respecto a la ventana. Automática mantiene 60 imágenes por segundo.",
                     "Größe des 3D-Bildes im Verhältnis zum Fenster. Automatisch hält 60 Bilder pro Sekunde.",
                     "Dimensione dell'immagine 3D rispetto alla finestra. Automatica mantiene 60 immagini al secondo.",
+                ],
+            ),
+            Upscale => ours(
+                "Keeps edges sharp while the 3D resolution is below 100%.",
+                [
+                    "Garde les contours nets quand la résolution 3D est sous 100 %.",
+                    "Mantiene nítidos los bordes con una resolución 3D menor del 100 %.",
+                    "Hält Kanten scharf, solange die 3D-Auflösung unter 100 % liegt.",
+                    "Mantiene nitidi i contorni con una risoluzione 3D sotto il 100%.",
                 ],
             ),
             Brightness => line("50 is the game's own.", 0x239),
@@ -481,8 +496,8 @@ impl Id {
             vec![line("Low", l), line("Medium", m), line("High", h)]
         };
         Kind::Choice(match self {
-            KeepWide | Sharpen | Glow | MotionBlur | SmoothMotion | DeepColour | Mute | SkipIntro
-            | Vibration | SwapConfirm => return Kind::Switch,
+            KeepWide | Upscale | Sharpen | Glow | MotionBlur | SmoothMotion | DeepColour | Mute
+            | SkipIntro | Vibration | SwapConfirm => return Kind::Switch,
             Brightness | Master | Music | Effects | Voices => return Kind::Bar,
             WindowSize => sizes(s, facts).iter().map(|(w, h)| same(format!("{w}x{h}"))).collect(),
             FullScreen => vec![line("Window", 0x235), line("Full screen", 0x236)],
@@ -582,6 +597,7 @@ impl Id {
                 }
             }
             Occlusion => g.hdao.min(3) as i32,
+            Upscale => i32::from(g.upscale),
             Sharpen => i32::from(g.sharpen),
             Glow => i32::from(g.glow),
             MotionBlur => i32::from(g.motion_blur),
@@ -650,6 +666,7 @@ impl Id {
                 s.graphics.smaa = at.saturating_sub(1).min(4) as u32;
             }
             Occlusion => s.graphics.hdao = at.min(3) as u32,
+            Upscale => s.graphics.upscale = on,
             Sharpen => s.graphics.sharpen = on,
             Glow => s.graphics.glow = on,
             MotionBlur => s.graphics.motion_blur = on,

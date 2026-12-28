@@ -138,6 +138,8 @@ pub struct PictureSettings {
     pub smooth_motion: bool,
     /// The 3D picture's size, in percent of the window's.
     pub render_scale: u32,
+    /// A smaller 3D picture is enlarged with its edges kept.
+    pub upscale: bool,
     /// The whole picture kept 16:9 in windows of another shape.
     pub wide_bars: bool,
 }
@@ -155,6 +157,7 @@ impl Default for PictureSettings {
             motion_blur: true,
             smooth_motion: true,
             render_scale: 100,
+            upscale: false,
             wide_bars: false,
         }
     }

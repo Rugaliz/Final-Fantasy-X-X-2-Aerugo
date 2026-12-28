@@ -361,6 +361,12 @@ pub enum GameOp {
         src: TargetHandle,
         dst: TargetRef,
     },
+    /// A picture made as large as `dst`, its edges kept, then sharpened a little (both targets half floats).
+    Upscale {
+        src: TargetHandle,
+        between: TargetHandle,
+        dst: TargetHandle,
+    },
     /// What the operations after it are called in the card's times (`AERUGO_FRAME_LOG`; nothing otherwise).
     Mark(&'static str),
 }
@@ -694,6 +700,8 @@ pub(crate) struct GameState {
     layouts: FastMap<vk::Image, vk::ImageLayout>,
     frames: Vec<FrameRes>,
     zero: Option<Buffer>,
+    /// Made when a frame first asks for it.
+    upscaler: Option<crate::upscale::Upscaler>,
     uniform_align: u64,
     depth_fallback: bool,
     skipped: std::collections::HashSet<ProgramHandle>,
@@ -853,6 +861,7 @@ impl GameState {
                     used.push(src.0);
                     used.extend(of(dst));
                 }
+                GameOp::Upscale { src, between, dst } => used.extend([src.0, between.0, dst.0]),
                 GameOp::Draw(d) => used.extend(d.images.iter().filter_map(|i| match i.2 {
                     ImageRef::Target(t) => Some(t.0),
                     ImageRef::Texture(_) => None,
@@ -883,6 +892,12 @@ impl GameState {
                 vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
             } else {
                 vk::ImageUsageFlags::COLOR_ATTACHMENT
+            }
+            // (Every card can write this format from a compute shader: [`GameOp::Upscale`].)
+            | if format == vk::Format::R16G16B16A16_SFLOAT && desc.samples <= 1 {
+                vk::ImageUsageFlags::STORAGE
+            } else {
+                vk::ImageUsageFlags::empty()
             };
         let extent = vk::Extent2D { width: desc.width.max(1), height: desc.height.max(1) };
         let info = vk::ImageCreateInfo::default()
@@ -1240,6 +1255,7 @@ impl GameState {
                     ty: vk::DescriptorType::SAMPLED_IMAGE,
                     descriptor_count: FRAME_SETS * 4,
                 },
+                vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 8 },
             ];
             // SAFETY: valid device and create info.
             res.pool = unsafe {
@@ -1495,6 +1511,29 @@ impl GameState {
                                     .dst_subresource(layers)
                                     .extent(extent)],
                             );
+                        }
+                    }
+                }
+                GameOp::Upscale { src, between, dst } => {
+                    end(&mut rendering);
+                    use crate::upscale::{Pass, Upscaler};
+                    if self.upscaler.is_none() {
+                        self.upscaler = Some(Upscaler::new(ctx)?);
+                    }
+                    for (from, to, pass) in [(*src, *between, Pass::Upscale), (*between, *dst, Pass::Crispen)]
+                    {
+                        let view = |h: TargetHandle| self.targets.get(&h.0).map(|i| i.sample_view);
+                        let (Some(views), Some(f), Some(t)) = (
+                            view(from).zip(view(to)),
+                            self.target_of(TargetRef::Target(from), out),
+                            self.target_of(TargetRef::Target(to), out),
+                        ) else {
+                            continue;
+                        };
+                        self.transition(ctx, cmd, f.0, f.2, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                        self.transition(ctx, cmd, t.0, t.2, vk::ImageLayout::GENERAL);
+                        if let Some(u) = &self.upscaler {
+                            u.record(ctx, cmd, self.frames[frame].pool, pass, views, t.3)?;
                         }
                     }
                 }
@@ -1908,6 +1947,10 @@ impl GameState {
         for (_, mut b) in self.buffers.drain() {
             // SAFETY: the device is idle.
             unsafe { b.destroy(ctx) };
+        }
+        if let Some(mut u) = self.upscaler.take() {
+            // SAFETY: the device is idle.
+            unsafe { u.destroy(ctx) };
         }
         if let Some(mut z) = self.zero.take() {
             // SAFETY: as above.

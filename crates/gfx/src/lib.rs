@@ -15,6 +15,7 @@ pub mod renderer;
 pub mod scene;
 pub mod swapchain;
 pub mod texture;
+pub(crate) mod upscale;
 
 pub use context::{Context, ContextOptions, FloatControls, validation_error_count};
 pub use quad::{Quad, QuadPipeline};

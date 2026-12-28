@@ -2852,6 +2852,7 @@ impl FieldView {
             unsharp,
             // (698730, 695740: neither filter on events 0x17 and 0x15c.)
             smaa: if matches!(snap.event, 0x17 | 0x15c) { 0 } else { picture.smaa },
+            upscale: picture.upscale,
             fxaa: picture.fxaa && picture.smaa == 0 && !matches!(snap.event, 0x17 | 0x15c),
             brightness,
             anisotropy,

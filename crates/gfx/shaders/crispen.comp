@@ -1,0 +1,36 @@
+#version 450
+// The enlarged picture sharpened a little (Aerugo's own, on the principle of FidelityFX Super Resolution 1's RCAS): each
+// texel against the four beside it, as strongly as it can be without leaving the colours there are.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform texture2D from_texture;
+layout(set = 0, binding = 1) uniform sampler any_sampler;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D to_image;
+
+// How much of the strongest sharpening is used.
+const float STRENGTH = 0.75;
+
+vec3 texel(ivec2 at, ivec2 size) {
+    return texelFetch(sampler2D(from_texture, any_sampler), clamp(at, ivec2(0, 0), size - ivec2(1, 1)), 0).rgb;
+}
+
+void main() {
+    ivec2 size = imageSize(to_image);
+    ivec2 to = ivec2(gl_GlobalInvocationID.xy);
+    if (to.x >= size.x || to.y >= size.y) {
+        return;
+    }
+    vec3 c = texel(to, size);
+    vec3 up = texel(to + ivec2(0, -1), size);
+    vec3 down = texel(to + ivec2(0, 1), size);
+    vec3 left = texel(to + ivec2(-1, 0), size);
+    vec3 right = texel(to + ivec2(1, 0), size);
+    vec3 low = min(min(up, down), min(left, right));
+    vec3 high = max(max(up, down), max(left, right));
+    // The weight of the four at which the result would reach black or white.
+    vec3 to_black = min(low, c) / max(4.0 * high, vec3(0.0001));
+    vec3 to_white = (vec3(1.0) - max(high, c)) / max(vec3(4.0) - 4.0 * low, vec3(0.0001));
+    vec3 room = min(to_black, to_white);
+    float w = -clamp(min(room.r, min(room.g, room.b)), 0.0, 0.1875) * STRENGTH;
+    vec3 sharp = ((up + down + left + right) * w + c) / (4.0 * w + 1.0);
+    imageStore(to_image, to, vec4(sharp, 1.0));
+}

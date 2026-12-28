@@ -68,6 +68,8 @@ pub struct PostSettings {
     pub unsharp: bool,
     /// SMAA quality 1–4 (0 off).
     pub smaa: u32,
+    /// A picture smaller than the window is enlarged with its edges kept (Aerugo's own; else stretched).
+    pub upscale: bool,
     /// FXAA, in SMAA's place.
     pub fxaa: bool,
     /// (Brightness setting − 50) / 100.
@@ -215,6 +217,8 @@ pub struct PostChain {
     lines_flipped: bool,
     /// The game step the screen wave last took its copy of the scene for.
     wave_step: Option<u64>,
+    /// The enlarged picture's targets and their size.
+    upscaled: Option<((u32, u32), [TargetHandle; 2])>,
 }
 
 /// Vertex data as the frame's own bytes.
@@ -255,7 +259,34 @@ impl PostChain {
         }
     }
 
+    /// The targets for the enlarged picture: between its two passes, and the finished one.
+    fn upscale_targets(
+        &mut self,
+        renderer: &mut Renderer,
+        (width, height): (u32, u32),
+    ) -> Option<[TargetHandle; 2]> {
+        if let Some((size, t)) = self.upscaled {
+            if size == (width, height) {
+                return Some(t);
+            }
+            t.into_iter().for_each(|h| renderer.destroy_target(h));
+            self.upscaled = None;
+        }
+        let mut make = || {
+            renderer
+                .create_target(&TargetDesc { width, height, dxgi_format: 10, samples: 1 })
+                .map_err(|e| log::warn!("upscale target: {e:#}"))
+                .ok()
+        };
+        let t = [make()?, make()?];
+        self.upscaled = Some(((width, height), t));
+        Some(t)
+    }
+
     fn drop_targets(&mut self, renderer: &mut Renderer) {
+        if let Some((_, t)) = self.upscaled.take() {
+            t.into_iter().for_each(|h| renderer.destroy_target(h));
+        }
         let Some(t) = self.targets.take() else { return };
         let one = [
             t.resolved,
@@ -1914,6 +1945,16 @@ impl PostChain {
             let m = TargetRef::Target(t.resolved);
             self.screen_fades(vfs, renderer, programs, game, &s.fades, m, full, scene, an, ops);
         }
+        // Aerugo's own: a picture smaller than the window is enlarged with its edges kept, not only stretched.
+        let mut shown = t.resolved;
+        if s.upscale
+            && (w < output.0 || h < output.1)
+            && let Some([between, dst]) = self.upscale_targets(renderer, output)
+        {
+            ops.push(GameOp::Mark("upscaling"));
+            ops.push(GameOp::Upscale { src: t.resolved, between, dst });
+            shown = dst;
+        }
         // To the screen.
         self.set("copy", "UvScaleBias", floats(&[1.0, 1.0, 0.0, 0.0]));
         self.pass(
@@ -1924,7 +1965,7 @@ impl PostChain {
             "copybuffer",
             "CopyBuffer",
             "copy",
-            &[("ColorBuffer", tex(t.resolved))],
+            &[("ColorBuffer", tex(shown))],
             TargetRef::Output,
             None,
             output,

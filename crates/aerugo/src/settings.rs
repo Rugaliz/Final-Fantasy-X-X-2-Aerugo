@@ -71,6 +71,8 @@ pub struct GraphicsSettings {
     /// The 3D picture's size in percent of the window's, and whether it goes by what the card can do instead
     /// ([`crate::auto_scale`]).
     pub render_scale: u32,
+    /// Aerugo's own: a 3D picture smaller than the window is enlarged with its edges kept.
+    pub upscale: bool,
     pub auto_scale: bool,
     /// Keep the whole picture 16:9, with black bars in windows of another shape.
     pub wide_bars: bool,
@@ -220,6 +222,7 @@ impl Default for GraphicsSettings {
             smooth_motion: true,
             deep_colour: true,
             render_scale: 100,
+            upscale: false,
             auto_scale: false,
             wide_bars: false,
             texture_quality: 0,
@@ -299,6 +302,7 @@ impl GraphicsSettings {
             motion_blur: self.motion_blur,
             smooth_motion: self.smooth_motion,
             render_scale: self.render_scale.clamp(50, 200),
+            upscale: self.upscale,
             wide_bars: self.wide_bars,
         }
     }
