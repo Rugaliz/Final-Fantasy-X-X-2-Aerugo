@@ -47,7 +47,14 @@ jobs:
           grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
           grep -q "^## ${GITHUB_REF_NAME#v} " CHANGELOG.md
 
-      # Windows: the C++ runtime is built in, so that players need not install it.
+      # Windows: the C++ runtime is built in, so that players need not install it. SDL3's CMake build is told so by a file.
+      - name: SDL3 with the C++ runtime built in
+        if: runner.os == 'Windows'
+        run: |
+          file="$(cygpath -m "$RUNNER_TEMP")/static-runtime.cmake"
+          echo 'set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")' > "$file"
+          echo "CMAKE_TOOLCHAIN_FILE=$file" >> "$GITHUB_ENV"
+
       - name: Build
         env:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
