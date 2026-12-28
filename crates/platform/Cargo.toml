@@ -13,10 +13,12 @@ sdl-from-source = ["sdl3/build-from-source-static"]
 
 [dependencies]
 anyhow.workspace = true
-dirs.workspace = true
 log.workspace = true
 raw-window-handle.workspace = true
 sdl3.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+known-folders.workspace = true
 
 [lints]
 workspace = true

@@ -20,20 +20,20 @@ use aerugo_gfx::game::{
 };
 use aerugo_gfx::{Renderer, TexFormat, TextureDesc, TextureHandle};
 use aerugo_vfs::Vfs;
-use aerugo_video::{Chunked, Demuxer, Movie};
+use aerugo_video::{Chunked, Demuxer, MovieAhead};
 
 use crate::phyre::model::d3d_sampler;
 use crate::phyre::{ProgramKey, Programs, render_state};
 
 use super::filelist::FileList;
 
-type VfsSource = Chunked<Box<dyn FnMut(u64, usize) -> Result<Vec<u8>, String>>>;
+type VfsSource = Chunked<Box<dyn FnMut(u64, usize) -> Result<Vec<u8>, String> + Send>>;
 
 /// A movie file read through the archives in 4 MiB chunks.
 fn source(vfs: &Arc<Vfs>, path: &str) -> Result<VfsSource, String> {
     let len = vfs.size(path).ok_or("missing")?;
     let (v, p) = (vfs.clone(), path.to_owned());
-    let read: Box<dyn FnMut(u64, usize) -> Result<Vec<u8>, String>> =
+    let read: Box<dyn FnMut(u64, usize) -> Result<Vec<u8>, String> + Send> =
         Box::new(move |at, n| v.read_range(&p, at, n as u64).map_err(|e| e.to_string()));
     Ok(Chunked::new(len, 4 << 20, read))
 }
@@ -48,7 +48,7 @@ pub fn movie_ticks(vfs: &Vfs, path: &str) -> Option<u32> {
 
 struct Playing {
     path: String,
-    movie: Movie<VfsSource>,
+    movie: MovieAhead,
     /// The Y, U and V textures and the picture's size (none until the first picture is in: 6e4 unset, Render
     /// draws nothing).
     planes: Option<([TextureHandle; 3], (u32, u32))>,
@@ -122,7 +122,7 @@ impl MoviePlayer {
         self.close(renderer, audio);
         self.error = None;
         let result = (|| -> Result<Playing, String> {
-            let movie = Movie::open(source(vfs, &path)?).map_err(|e| e.to_string())?;
+            let movie = MovieAhead::open(source(vfs, &path)?).map_err(|e| e.to_string())?;
             let stream = match (movie.has_audio(), audio) {
                 (true, Some(a)) => {
                     let s: SharedStream = Default::default();
@@ -210,9 +210,7 @@ impl MoviePlayer {
                 ui.colored_label(ui.visuals().warn_fg_color, e);
             }
             let Some(p) = &mut self.playing else {
-                ui.label(
-                    "Pick a movie on the left. Story movies have Vorbis audio; libvpx decodes the pictures.",
-                );
+                ui.label("Pick a movie on the left. Story movies have sound.");
                 return;
             };
             let (t, error) = Self::advance(p, renderer);

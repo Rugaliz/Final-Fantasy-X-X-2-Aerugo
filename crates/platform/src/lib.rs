@@ -1,5 +1,7 @@
 //! Platform layer: SDL3 window and events, gamepads, user directories, frame pacing.
 
+mod folders;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -110,7 +112,7 @@ impl Platform {
 
 /// The user's documents folder (where Windows games keep their saves).
 pub fn documents_dir() -> Option<PathBuf> {
-    dirs::document_dir()
+    folders::documents()
 }
 
 /// The name of Aerugo's folder among the user's settings, and the one it had before.
@@ -176,7 +178,7 @@ pub fn user_dir() -> PathBuf {
         .get_or_init(|| {
             let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from));
             let beside = exe.unwrap_or_else(|| PathBuf::from(".")).join(PORTABLE_FOLDER);
-            choose_dir(dirs::config_dir().filter(|_| !portable()), beside)
+            choose_dir(folders::settings().filter(|_| !portable()), beside)
         })
         .clone()
 }
@@ -188,7 +190,7 @@ pub fn cache_dir() -> PathBuf {
     if portable() {
         return own();
     }
-    match dirs::cache_dir().map(|d| d.join(FOLDER)) {
+    match folders::cache().map(|d| d.join(FOLDER)) {
         Some(d) if writable(&d).is_ok() => d,
         _ => own(),
     }

@@ -1,6 +1,7 @@
 #version 450
 // The enlarged picture sharpened a little (Aerugo's own, on the principle of FidelityFX Super Resolution 1's RCAS): each
 // texel against the four beside it, as strongly as it can be without leaving the colours there are.
+// (FidelityFX Super Resolution 1: Copyright (c) 2021 Advanced Micro Devices, Inc., MIT; see third_party/fidelityfx-fsr1.)
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform texture2D from_texture;
 layout(set = 0, binding = 1) uniform sampler any_sampler;

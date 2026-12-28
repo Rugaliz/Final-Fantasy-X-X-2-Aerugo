@@ -7,13 +7,13 @@ use std::sync::Arc;
 
 use aerugo_gfx::{Renderer, TexFormat, TextureDesc, TextureHandle};
 use aerugo_vfs::Vfs;
-use aerugo_video::{Chunked, Movie};
+use aerugo_video::{Chunked, MovieAhead};
 
-type MemorySource = Chunked<Box<dyn FnMut(u64, usize) -> Result<Vec<u8>, String>>>;
+type MemorySource = Chunked<Box<dyn FnMut(u64, usize) -> Result<Vec<u8>, String> + Send>>;
 
 struct Open {
     path: String,
-    movie: Movie<MemorySource>,
+    movie: MovieAhead,
     file: Arc<Vec<u8>>,
     duration_ns: i64,
     /// The clock of the last picture asked for (a smaller one: the loop went round).
@@ -34,13 +34,13 @@ impl std::fmt::Debug for TextureVideoPlayer {
     }
 }
 
-fn movie_of(file: &Arc<Vec<u8>>) -> Result<Movie<MemorySource>, String> {
+fn movie_of(file: &Arc<Vec<u8>>) -> Result<MovieAhead, String> {
     let data = file.clone();
-    let read: Box<dyn FnMut(u64, usize) -> Result<Vec<u8>, String>> = Box::new(move |at, n| {
+    let read: Box<dyn FnMut(u64, usize) -> Result<Vec<u8>, String> + Send> = Box::new(move |at, n| {
         let at = at as usize;
         Ok(data.get(at..(at + n).min(data.len())).unwrap_or_default().to_vec())
     });
-    Movie::open(Chunked::new(file.len() as u64, 4 << 20, read)).map_err(|e| e.to_string())
+    MovieAhead::open(Chunked::new(file.len() as u64, 4 << 20, read)).map_err(|e| e.to_string())
 }
 
 impl TextureVideoPlayer {

@@ -1,6 +1,6 @@
 [package]
 name = "aerugo-video"
-description = "WebM movies: Matroska demuxing, VP8 (libvpx, loaded at run time) and Vorbis decoding"
+description = "WebM movies: Matroska demuxing, VP8 and Vorbis decoding"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,9 +9,9 @@ publish.workspace = true
 
 [dependencies]
 lewton.workspace = true
-libloading.workspace = true
 log.workspace = true
 thiserror.workspace = true
+vp8-decoder.workspace = true
 
 [dev-dependencies]
 aerugo-vfs.workspace = true

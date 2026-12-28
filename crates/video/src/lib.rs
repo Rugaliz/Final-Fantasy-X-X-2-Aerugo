@@ -1,7 +1,8 @@
 //! Movies (`*.webm`): VP8 video with Vorbis audio. [`Movie`] demuxes and decodes; the caller shows pictures by
 //! presentation time and feeds the audio to the mixer.
 
-pub mod vpx;
+mod ahead;
+pub mod vp8;
 pub mod webm;
 
 use std::collections::VecDeque;
@@ -9,19 +10,22 @@ use std::collections::VecDeque;
 use lewton::audio::{PreviousWindowRight, read_audio_packet};
 use lewton::header::{IdentHeader, SetupHeader, read_header_ident, read_header_setup};
 
-pub use vpx::{Picture, Vp8Decoder, VpxError};
+pub use ahead::MovieAhead;
+pub use vp8::{Picture, Vp8Decoder};
 pub use webm::{Chunked, Demuxer, Packet, Source, Track, WebmError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MovieError {
     #[error(transparent)]
     Webm(#[from] WebmError),
-    #[error(transparent)]
-    Vpx(#[from] VpxError),
+    #[error("video: {0}")]
+    Vp8(#[from] vp8_decoder::DecodeError),
     #[error("vorbis: {0}")]
     Vorbis(String),
     #[error("no video track")]
     NoVideo,
+    #[error("no thread for the movie: {0}")]
+    Thread(std::io::Error),
 }
 
 struct Vorbis {
@@ -88,7 +92,7 @@ impl<S: Source> Movie<S> {
             demux,
             video_track: video.number,
             audio_track: audio.map(|t| t.number),
-            vp8: Vp8Decoder::new()?,
+            vp8: Vp8Decoder::default(),
             vorbis,
             width: video.width,
             height: video.height,
@@ -111,29 +115,40 @@ impl<S: Source> Movie<S> {
     /// Decode until a picture later than `time_ns` is queued (or the movie ends). Decoded audio is collected
     /// for [`Movie::take_audio`].
     pub fn fill(&mut self, time_ns: i64) -> Result<(), MovieError> {
-        while !self.ended && self.frames.back().is_none_or(|(t, _)| *t <= time_ns) {
-            let Some(p) = self.demux.next_packet()? else {
-                self.ended = true;
-                break;
-            };
-            if p.track == self.video_track {
-                if let Some(pic) = self.vp8.decode(&p.data)? {
-                    self.frames.push_back((p.time_ns, pic));
-                }
-            } else if Some(p.track) == self.audio_track
-                && let Some(v) = &mut self.vorbis
-            {
-                let decoded = read_audio_packet(&v.ident, &v.setup, &p.data, &mut v.pwr)
-                    .map_err(|e| MovieError::Vorbis(format!("{e:?}")))?;
-                let frames = decoded.first().map_or(0, Vec::len);
-                for f in 0..frames {
-                    for ch in &decoded {
-                        self.audio.push(f32::from(ch[f]) / 32768.0);
-                    }
+        while self.frames.back().is_none_or(|(t, _)| *t <= time_ns) && self.step()? {}
+        Ok(())
+    }
+
+    /// Decode the file's next packet; false when there is none.
+    fn step(&mut self) -> Result<bool, MovieError> {
+        if self.ended {
+            return Ok(false);
+        }
+        let Some(p) = self.demux.next_packet()? else {
+            self.ended = true;
+            return Ok(false);
+        };
+        if p.track == self.video_track {
+            if let Some(pic) = self.vp8.decode(&p.data)? {
+                self.frames.push_back((p.time_ns, pic));
+            }
+        } else if Some(p.track) == self.audio_track
+            && let Some(v) = &mut self.vorbis
+        {
+            let decoded = read_audio_packet(&v.ident, &v.setup, &p.data, &mut v.pwr)
+                .map_err(|e| MovieError::Vorbis(format!("{e:?}")))?;
+            let frames = decoded.first().map_or(0, Vec::len);
+            for f in 0..frames {
+                for ch in &decoded {
+                    self.audio.push(f32::from(ch[f]) / 32768.0);
                 }
             }
         }
-        Ok(())
+        Ok(true)
+    }
+
+    fn take_pictures(&mut self) -> impl Iterator<Item = (i64, Picture)> + '_ {
+        self.frames.drain(..)
     }
 
     /// The latest picture at or before `time_ns`, dropping older ones.

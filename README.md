@@ -71,7 +71,9 @@ differed from the original. A save file from just before helps most.
 
 Aerugo's source code is released under the [MIT License](LICENSE). It includes
 [dxbc-spirv](https://github.com/doitsujin/dxbc-spirv) (MIT) and two SPIR-V headers from
-[SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) in `third_party/`, under their own licences.
+[SPIRV-Headers](https://github.com/KhronosGroup/SPIRV-Headers) in `third_party/`, under their own licences. The optional
+upscaling follows AMD's [FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) (MIT). Every library
+in the program is under a permissive licence; a release lists them all in `THIRD_PARTY_LICENSES.txt`.
 
 FINAL FANTASY is a registered trademark of Square Enix Holdings Co., Ltd. Aerugo is an independent
 fan project and is not affiliated with, endorsed by, or sponsored by Square Enix. All game content

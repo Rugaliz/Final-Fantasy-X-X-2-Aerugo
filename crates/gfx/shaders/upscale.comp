@@ -3,6 +3,7 @@
 // principle of AMD's FidelityFX Super Resolution 1 (EASU): from the twelve texels around a place, the way the edge there
 // runs and how clear it is; then their average with a kernel turned along the edge, long along it and short across it.
 // The result stays within its four nearest texels, so nothing rings.
+// (FidelityFX Super Resolution 1: Copyright (c) 2021 Advanced Micro Devices, Inc., MIT; see third_party/fidelityfx-fsr1.)
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform texture2D from_texture;
 layout(set = 0, binding = 1) uniform sampler any_sampler;

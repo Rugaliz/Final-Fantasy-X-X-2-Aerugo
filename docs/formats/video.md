@@ -24,9 +24,9 @@ Vorbis headers in Xiph lacing (count − 1, then 255-run sizes of all but the la
 
 ## Decoding
 
-VP8 pictures are decoded by libvpx (`vpx_codec_dec_init_ver` with the VP8 decoder interface, decoder ABI 12),
-loaded at run time so building does not need it; when it is missing the movie player says so. Pictures come out as
-I420 and are converted to RGBA on the CPU with BT.601 limited-range coefficients. Vorbis packets are decoded by
+VP8 pictures are decoded by the `vp8-decoder` crate, which is part of the program: nothing has to be installed. A
+thread of its own (`MovieAhead`) keeps some pictures ready. Pictures come out as I420; the game's own shader turns them
+into colours. Vorbis packets are decoded by
 lewton. The first picture of a test movie is bit-exact with FFmpeg's decoder.
 
 Playback uses the audio stream as the clock: the player decodes about 300 ms ahead, appends the audio to a

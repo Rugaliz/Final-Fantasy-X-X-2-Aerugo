@@ -3,7 +3,7 @@
 // The steps and options follow DXVK's use of the same library (src/d3d11/d3d11_shader.cpp and
 // src/dxvk/dxvk_shader_ir.cpp in https://github.com/doitsujin/dxvk): convert, lower the sample-count built-in
 // to a specialization constant, legalize, fix pixel shader inputs up against the vertex shader's outputs, and
-// build SPIR-V with Aerugo's descriptor layout (see crates/dxbc/src/lib.rs).
+// build SPIR-V with Aerugo's descriptor layout (see crates/dxbc/src/lib.rs). DXVK's notice: third_party/dxvk.
 
 #include <cstdlib>
 #include <cstring>

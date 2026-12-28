@@ -1,7 +1,7 @@
-//! Movies of a real installation (runs only when `AERUGO_GAME_DIR` is set and libvpx is installed).
+//! Movies of a real installation (runs only when `AERUGO_GAME_DIR` is set).
 
 use aerugo_vfs::{Vfs, install_from_env};
-use aerugo_video::{Movie, MovieError, VpxError};
+use aerugo_video::{Movie, MovieAhead};
 
 #[test]
 fn movie_decodes_and_matches_ffmpeg() {
@@ -13,21 +13,18 @@ fn movie_decodes_and_matches_ffmpeg() {
     vfs.mount_install(&inst).unwrap();
     let path = "ffx_data/gamedata/ps3data/video/iwk_us.webm";
     let data = vfs.read(path).unwrap();
-    let mut movie = match Movie::open(data.clone()) {
-        Ok(m) => m,
-        Err(MovieError::Vpx(VpxError::Missing(e))) => {
-            eprintln!("skipped: libvpx not installed ({e})");
-            return;
-        }
-        Err(e) => panic!("{e}"),
-    };
+    let mut movie = MovieAhead::open(data.clone()).unwrap();
     assert_eq!((movie.width, movie.height), (1280, 720));
     assert!(movie.has_audio());
+    let mut plain = Movie::open(data.clone()).unwrap();
     let (mut pictures, mut first, mut audio) = (0, None, 0usize);
     let mut t = 0i64;
     while !movie.ended() {
         movie.fill(t).unwrap();
         if let Some(p) = movie.picture_at(t) {
+            // (Decoded ahead or as it is asked for: the same pictures.)
+            plain.fill(t).unwrap();
+            assert!(plain.picture_at(t).as_ref() == Some(&p), "picture {pictures}");
             first.get_or_insert(p);
             pictures += 1;
         }
