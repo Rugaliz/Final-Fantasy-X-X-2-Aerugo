@@ -77,6 +77,8 @@ pub enum Image {
 
 /// How a movie bitmap's key starts ([`Image::Movie`]'s path).
 pub const MOVIE_PREFIX: &str = "swf:";
+/// How the key of a pad sheet starts that is to have PlayStation buttons ([`Image::PadIcon`]).
+pub const PLAYSTATION_PREFIX: &str = "playstation:";
 /// How made pixels' key starts ([`Image::Pixels`]).
 pub const PIXELS_PREFIX: &str = "pixels:";
 
@@ -93,7 +95,10 @@ impl Image {
             Image::Pattern => format!("{root}/menu/d3d11/texture.dds.phyre"),
             Image::Icon => format!("{root}/{own}/d3d11/icon.dds.phyre"),
             Image::KeyboardIcon => format!("{root}/menu/d3d11/keyboard_icon.dds.phyre"),
-            Image::PadIcon => format!("{root}/menu/d3d11/pad_icon.dds.phyre"),
+            Image::PadIcon => {
+                let own = crate::button_icons::pictures() == crate::button_icons::Pictures::PlayStation;
+                format!("{}{root}/menu/d3d11/pad_icon.dds.phyre", if own { PLAYSTATION_PREFIX } else { "" })
+            }
             Image::MenuFrame => format!("{root}/menu/d3d11/menu_new.dds.phyre"),
             Image::MenuGround => format!("{root}/menu/d3d11/ffx_bg.dds.phyre"),
             Image::Titles => format!("{root}/{own}/d3d11/strtex.dds.phyre"),
@@ -285,6 +290,24 @@ impl Canvas {
         let beyond = |of: u32, all: u32, units: f32| all.saturating_sub(of) as f32 / of as f32 * units * 0.5;
         let margin = [beyond(frame.0, window.0, PS2_W), beyond(frame.1, window.1, PS2_H)];
         Canvas { margin, ..Canvas::default() }
+    }
+
+    /// Where the next draw begins: nothing after this joins one before it.
+    pub fn part(&mut self) -> usize {
+        self.close_group();
+        self.run = None;
+        self.draws.len()
+    }
+
+    /// Everything drawn since `part` made `by` times as large around a place, then moved (PS2 units).
+    pub fn enlarge(&mut self, part: usize, by: f32, around: [f32; 2], moved: [f32; 2]) {
+        self.close_group();
+        self.run = None;
+        let centre = [around[0] * SCALE_X - HD_W / 2.0, around[1] * SCALE_Y - HD_H / 2.0];
+        let moved = [moved[0] * SCALE_X, moved[1] * SCALE_Y];
+        for v in self.draws[part..].iter_mut().flat_map(|d| &mut d.quads).flatten() {
+            (0..2).for_each(|k| v.pos[k] = centre[k] + (v.pos[k] - centre[k]) * by + moved[k]);
+        }
     }
 
     pub fn margin(&self) -> [f32; 2] {

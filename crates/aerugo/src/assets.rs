@@ -118,6 +118,23 @@ impl TextureData {
 /// Read and parse a texture cluster: its data and its first texture. The title's ground comes with its ramps even
 /// ([`crate::smooth_ramps`]).
 pub fn read_texture(vfs: &Vfs, path: &str) -> Result<(TextureData, Texture), String> {
+    if let Some(path) = path.strip_prefix(aerugo_sim::ui2d::PLAYSTATION_PREFIX) {
+        let (data, t) = read_texture(vfs, path)?;
+        let (format, level) = t.format.zip(t.levels.first()).ok_or("the pad sheet's format")?;
+        let level = data.bytes().get(level.clone()).ok_or("the pad sheet's pixels")?;
+        let px =
+            aerugo_formats::texture::decode_rgba8(format, t.width, t.height, level).ok_or("not decoded")?;
+        let (px, w, h) = crate::button_sheet::playstation(&px, t.width as usize, t.height as usize);
+        let whole = std::iter::once(0..px.len()).collect();
+        let t = Texture {
+            format: Some(PixelFormat::Rgba8),
+            levels: whole,
+            width: w as u32,
+            height: h as u32,
+            ..t
+        };
+        return Ok((TextureData::Made(px), t));
+    }
     let cluster = Cluster::parse(vfs.read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let t = aerugo_formats::texture::read_textures(&cluster)
         .into_iter()

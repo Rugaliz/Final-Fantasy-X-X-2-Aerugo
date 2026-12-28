@@ -153,6 +153,9 @@ pub struct GameSettings {
     /// Start at the title's New Game / Load Game choice: the opening screen, the logos and the credits scene before it
     /// are passed over (Aerugo's own).
     pub skip_intro: bool,
+    /// The size of the message windows and their texts in percent.
+    pub text_size: u32,
+    pub button_pictures: ButtonPictures,
     /// Save into Aerugo's own folder instead of the original game's.
     pub own_saves: bool,
 }
@@ -174,22 +177,88 @@ pub struct AudioSettings {
     pub music: u32,
     pub sfx: u32,
     pub voice: u32,
+    /// No sound while another window has the keyboard.
+    pub mute_background: bool,
+    pub output: Listening,
+    /// Loud and quiet brought nearer to each other.
+    pub night: bool,
+}
+
+/// What the sound is heard with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Listening {
+    #[default]
+    Stereo,
+    Headphones,
+    Surround,
+}
+
+impl Listening {
+    pub const ALL: [Listening; 3] = [Listening::Stereo, Listening::Headphones, Listening::Surround];
+}
+
+/// Whose button pictures the texts show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ButtonPictures {
+    /// Those of the device used last, as in the remaster.
+    #[default]
+    Automatic,
+    Keyboard,
+    Xbox,
+    PlayStation,
+}
+
+impl ButtonPictures {
+    pub const ALL: [ButtonPictures; 4] = [
+        ButtonPictures::Automatic,
+        ButtonPictures::Keyboard,
+        ButtonPictures::Xbox,
+        ButtonPictures::PlayStation,
+    ];
+
+    pub fn shown(self) -> aerugo_sim::button_icons::Pictures {
+        use aerugo_sim::button_icons::Pictures;
+        match self {
+            ButtonPictures::Automatic => Pictures::LastUsed,
+            ButtonPictures::Keyboard => Pictures::Keyboard,
+            ButtonPictures::Xbox => Pictures::Xbox,
+            ButtonPictures::PlayStation => Pictures::PlayStation,
+        }
+    }
 }
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { mute: false, master: 100, music: 100, sfx: 100, voice: 100 }
+        Self {
+            mute: false,
+            master: 100,
+            music: 100,
+            sfx: 100,
+            voice: 100,
+            mute_background: false,
+            output: Listening::Stereo,
+            night: false,
+        }
     }
 }
 
 impl AudioSettings {
-    pub fn volumes(&self) -> aerugo_audio::Volumes {
+    /// (`away`: another window has the keyboard.)
+    pub fn volumes(&self, away: bool) -> aerugo_audio::Volumes {
         let part = |v: u32| v.min(100) as f32 / 100.0;
         aerugo_audio::Volumes {
-            master: if self.mute { 0.0 } else { part(self.master) },
+            master: if self.mute || away && self.mute_background { 0.0 } else { part(self.master) },
             music: part(self.music),
             voice: part(self.voice),
             sfx: part(self.sfx),
+            output: match self.output {
+                Listening::Stereo => aerugo_audio::Output::Stereo,
+                Listening::Headphones => aerugo_audio::Output::Headphones,
+                Listening::Surround => aerugo_audio::Output::Surround,
+            },
+            night: self.night,
         }
     }
 }
@@ -326,6 +395,8 @@ impl Default for GameSettings {
             music: MusicSet::Arranged,
             text_language: "us".into(),
             key_bindings: default_bindings(),
+            text_size: 100,
+            button_pictures: ButtonPictures::Automatic,
             skip_intro: false,
             own_saves: false,
         }

@@ -4,7 +4,9 @@
 
 pub mod device;
 pub mod mixer;
+pub mod output;
 pub mod resample;
 
 pub use device::AudioOutput;
 pub use mixer::{Bus, Mixer, SharedStream, Sound, Stream, VoiceId, VoiceParams, Volumes};
+pub use output::Output;

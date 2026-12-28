@@ -3041,7 +3041,7 @@ impl FieldView {
                     font
                 });
                 if let Some(font) = font.as_ref() {
-                    let icons = aerugo_sim::button_icons::ButtonIcons { pad: self.pad_in_use };
+                    let icons = aerugo_sim::button_icons::ButtonIcons::shown(self.pad_in_use);
                     let (canvas, drawn) = message_canvas(
                         layer2d,
                         if pictures_first { &[] } else { &picture },
@@ -3502,6 +3502,55 @@ fn centred_16_9(px: (u32, u32)) -> (u32, u32) {
 
 /// A map change in the save image: word 0 is the event, word 2 the one before; byte 0xC the entrance, 0xD the one
 /// before.
+/// The size of the message windows and their texts in percent (the setting).
+pub static TEXT_SIZE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
+
+/// The room a window takes: its frame with its text (x0, y0, x1, y1 in PS2 units).
+fn window_box(d: &aerugo_sim::msgwin::WindowDraw<'_>) -> [f32; 4] {
+    let t = d.placement.text;
+    let own = [t[0], t[1], t[0] + t[2], t[1] + t[3]];
+    if !d.frame_on || d.frame_type != 0 {
+        return own;
+    }
+    let f = d.placement.frame;
+    [own[0].min(f[0]), own[1].min(f[1]), own[2].max(f[0] + f[2]), own[3].max(f[1] + f[3])]
+}
+
+/// A window made `wanted` times as large (Aerugo's own setting): how much larger it can be on the screen, around which
+/// place, and how far it moves to stay on it. None when nothing is to change, or when it would then lie over another window.
+fn larger(
+    own: [f32; 4],
+    others: impl Iterator<Item = [f32; 4]>,
+    wanted: f32,
+) -> Option<(f32, [f32; 2], [f32; 2])> {
+    use aerugo_sim::ui2d::{PS2_H, PS2_W};
+    const EDGE: f32 = 6.0;
+    let size = [own[2] - own[0], own[3] - own[1]];
+    let room = [PS2_W - 2.0 * EDGE, PS2_H - 2.0 * EDGE];
+    let by = wanted.min(room[0] / size[0].max(1.0)).min(room[1] / size[1].max(1.0));
+    if by <= 1.01 {
+        return None;
+    }
+    let around = [(own[0] + own[2]) * 0.5, (own[1] + own[3]) * 0.5];
+    let mut moved = [0.0; 2];
+    let mut now = [0.0; 4];
+    for k in 0..2 {
+        let (low, high) = (around[k] - size[k] * 0.5 * by, around[k] + size[k] * 0.5 * by);
+        moved[k] = (EDGE - low).max(0.0) - (high - (EDGE + room[k])).max(0.0);
+        (now[k], now[k + 2]) = (low + moved[k], high + moved[k]);
+    }
+    let over = |a: &[f32; 4], b: &[f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let mut others = others;
+    // (Half of what the other could grow by is left to it.)
+    let clash = others.any(|o| {
+        !over(&own, &o) && {
+            let grown = [(o[2] - o[0]) * 0.25, (o[3] - o[1]) * 0.25];
+            over(&now, &[o[0] - grown[0], o[1] - grown[1], o[2] + grown[0], o[3] + grown[1]])
+        }
+    });
+    (!clash).then_some((by, around, moved))
+}
+
 /// The message windows' frames and texts (TODrawMessageWindow); which windows those are.
 fn message_windows(
     canvas: &mut aerugo_sim::ui2d::Canvas,
@@ -3522,6 +3571,8 @@ fn message_windows(
     metrics.texts_kept = layer2d.texts_kept;
     let mut drawn = Vec::new();
     let drawn = &mut drawn;
+    let mut wanted = Vec::new();
+    let text_size = TEXT_SIZE.load(std::sync::atomic::Ordering::Relaxed);
     for w in &layer2d.windows {
         if w.text_hidden || !(w.frame_on || w.text_on) {
             continue;
@@ -3616,7 +3667,19 @@ fn message_windows(
             number: w.number.clone(),
             records: records.unwrap_or_default(),
         };
-        msgwin::draw(canvas, font, &metrics, &draw, lang == Language::Japanese, icons);
+        wanted.push((draw, metrics));
+    }
+    let boxes: Vec<[f32; 4]> = wanted.iter().map(|(d, _)| window_box(d)).collect();
+    for (i, (draw, metrics)) in wanted.iter().enumerate() {
+        let others = boxes.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, b)| *b);
+        let part = canvas.part();
+        msgwin::draw(canvas, font, metrics, draw, lang == Language::Japanese, icons);
+        // (The title's own choice is part of its picture.)
+        if !draw.title_choice
+            && let Some((by, around, moved)) = larger(boxes[i], others, text_size as f32 / 100.0)
+        {
+            canvas.enlarge(part, by, around, moved);
+        }
     }
     std::mem::take(drawn)
 }

@@ -7,6 +7,7 @@ mod app;
 mod assets;
 mod auto_scale;
 mod blend;
+mod button_sheet;
 mod cli;
 mod export;
 #[cfg(test)]

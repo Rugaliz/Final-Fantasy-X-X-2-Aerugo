@@ -38,11 +38,16 @@ pub enum Id {
     Effects,
     Voices,
     Soundtrack,
+    MuteAway,
+    Listening,
+    Night,
     VoiceLanguage,
     TextLanguage,
+    TextSize,
     SkipIntro,
     Vibration,
     SwapConfirm,
+    ButtonPictures,
 }
 
 /// The launcher's groups. In the game's menu Display and Picture are its video page.
@@ -86,8 +91,9 @@ const PICTURE: [Id; 13] = [
     SmoothMotion,
     DeepColour,
 ];
-const SOUND: [Id; 6] = [Mute, Master, Music, Effects, Voices, Soundtrack];
-const GAME: [Id; 5] = [Id::VoiceLanguage, TextLanguage, SkipIntro, Vibration, SwapConfirm];
+const SOUND: [Id; 9] = [Mute, Master, Music, Effects, Voices, Soundtrack, Id::Listening, Night, MuteAway];
+const GAME: [Id; 7] =
+    [Id::VoiceLanguage, TextLanguage, TextSize, SkipIntro, Vibration, SwapConfirm, Id::ButtonPictures];
 
 impl Section {
     pub fn ids(self) -> &'static [Id] {
@@ -177,6 +183,7 @@ pub struct Facts {
 
 const FRAME_LIMITS: [u32; 9] = [0, 30, 60, 90, 120, 144, 165, 240, 360];
 const RENDER_SCALES: [u32; 7] = [50, 75, 100, 125, 150, 175, 200];
+const TEXT_SIZES: [u32; 4] = [100, 115, 130, 150];
 const ANISOTROPY: [u32; 5] = [0, 2, 4, 8, 16];
 const MSAA: [u32; 4] = [1, 2, 4, 8];
 /// The settings' numbers from low to high.
@@ -295,6 +302,17 @@ impl Id {
             Effects => line("Sound effects", 0x22d),
             Voices => line("Voices", 0x229),
             Soundtrack => ours("Soundtrack", ["Bande-son", "Banda sonora", "Soundtrack", "Colonna sonora"]),
+            MuteAway => ours(
+                "Mute in the background",
+                [
+                    "Muet en arrière-plan",
+                    "Silencio en segundo plano",
+                    "Im Hintergrund stumm",
+                    "Muto in background",
+                ],
+            ),
+            Id::Listening => ours("Heard with", ["Écoute", "Escucha", "Wiedergabe", "Ascolto"]),
+            Night => ours("Night mode", ["Mode nuit", "Modo nocturno", "Nachtmodus", "Modalità notte"]),
             Id::VoiceLanguage => ours(
                 "Voices and movies",
                 ["Voix et cinématiques", "Voces y vídeos", "Stimmen und Filme", "Voci e filmati"],
@@ -302,6 +320,19 @@ impl Id {
             TextLanguage => ours(
                 "Text language",
                 ["Langue des textes", "Idioma del texto", "Textsprache", "Lingua dei testi"],
+            ),
+            TextSize => ours(
+                "Message text size",
+                [
+                    "Taille des messages",
+                    "Tamaño de los mensajes",
+                    "Größe der Nachrichten",
+                    "Grandezza dei messaggi",
+                ],
+            ),
+            Id::ButtonPictures => ours(
+                "Button pictures",
+                ["Images des boutons", "Imágenes de los botones", "Tastensymbole", "Immagini dei pulsanti"],
             ),
             SkipIntro => ours(
                 "Skip logos and intro",
@@ -453,6 +484,33 @@ impl Id {
                     "I nuovi arrangiamenti del remaster o la versione PlayStation 2.",
                 ],
             ),
+            MuteAway => ours(
+                "No sound while you are in another window.",
+                [
+                    "Aucun son quand une autre fenêtre est active.",
+                    "Sin sonido mientras otra ventana esté activa.",
+                    "Kein Ton, solange ein anderes Fenster aktiv ist.",
+                    "Nessun suono mentre è attiva un'altra finestra.",
+                ],
+            ),
+            Id::Listening => ours(
+                "Headphones bring the two sides together. Surround needs speakers around you.",
+                [
+                    "Casque : rapproche les deux côtés. Surround : demande des enceintes autour de vous.",
+                    "Auriculares: acercan ambos lados. Envolvente: requiere altavoces alrededor.",
+                    "Kopfhörer bringen beide Seiten näher. Surround braucht Lautsprecher ringsum.",
+                    "Cuffie: avvicinano i due lati. Surround: richiede casse intorno a te.",
+                ],
+            ),
+            Night => ours(
+                "Quiet sounds louder, loud ones quieter.",
+                [
+                    "Les sons faibles plus forts, les sons forts plus faibles.",
+                    "Los sonidos bajos más altos y los altos más bajos.",
+                    "Leises lauter, Lautes leiser.",
+                    "I suoni deboli più forti, quelli forti più deboli.",
+                ],
+            ),
             Id::VoiceLanguage => ours(
                 "The language spoken, whatever the text's is.",
                 [
@@ -469,6 +527,24 @@ impl Id {
                     "Se aplica la próxima vez que se inicie el juego.",
                     "Gilt, wenn das Spiel das nächste Mal gestartet wird.",
                     "Vale dal prossimo avvio del gioco.",
+                ],
+            ),
+            TextSize => ours(
+                "The windows and subtitles of the story, as far as there is room.",
+                [
+                    "Les fenêtres et sous-titres de l'histoire, selon la place.",
+                    "Las ventanas y los subtítulos de la historia, según el espacio.",
+                    "Fenster und Untertitel der Geschichte, soweit Platz ist.",
+                    "Le finestre e i sottotitoli della storia, secondo lo spazio.",
+                ],
+            ),
+            Id::ButtonPictures => ours(
+                "Automatic shows those of the keyboard or pad you used last.",
+                [
+                    "Automatique : ceux du clavier ou de la manette utilisés en dernier.",
+                    "Automática: los del teclado o mando usado por última vez.",
+                    "Automatisch zeigt die von Tastatur oder Gamepad, was zuletzt benutzt wurde.",
+                    "Automatica: quelle della tastiera o del controller usato per ultimo.",
                 ],
             ),
             SkipIntro => ours(
@@ -508,8 +584,22 @@ impl Id {
         };
         Kind::Choice(match self {
             VariableRate | KeepWide | Upscale | Sharpen | Glow | MotionBlur | SmoothMotion | DeepColour
-            | Mute | SkipIntro | Vibration | SwapConfirm => return Kind::Switch,
+            | Mute | MuteAway | Night | SkipIntro | Vibration | SwapConfirm => return Kind::Switch,
             Brightness | Master | Music | Effects | Voices => return Kind::Bar,
+            Id::Listening => vec![
+                ours("Speakers", ["Enceintes", "Altavoces", "Lautsprecher", "Casse"]),
+                ours("Headphones", ["Casque", "Auriculares", "Kopfhörer", "Cuffie"]),
+                ours("Surround", ["Surround", "Envolvente", "Surround", "Surround"]),
+            ],
+            TextSize => {
+                with_own(&TEXT_SIZES, s.game.text_size).iter().map(|p| same(format!("{p}%"))).collect()
+            }
+            Id::ButtonPictures => vec![
+                ours("Automatic", ["Automatique", "Automática", "Automatisch", "Automatica"]),
+                ours("Keyboard", ["Clavier", "Teclado", "Tastatur", "Tastiera"]),
+                same("Xbox"),
+                same("PlayStation"),
+            ],
             WindowSize => sizes(s, facts).iter().map(|(w, h)| same(format!("{w}x{h}"))).collect(),
             FullScreen => vec![line("Window", 0x235), line("Full screen", 0x236)],
             Sync => syncs(facts)
@@ -616,6 +706,11 @@ impl Id {
             SmoothMotion => i32::from(g.smooth_motion),
             DeepColour => i32::from(g.deep_colour),
             Mute => i32::from(a.mute),
+            MuteAway => i32::from(a.mute_background),
+            Id::Listening => a.output as i32,
+            Night => i32::from(a.night),
+            TextSize => exact(&with_own(&TEXT_SIZES, s.game.text_size), s.game.text_size),
+            Id::ButtonPictures => s.game.button_pictures as i32,
             Master => a.master.min(100) as i32,
             Music => a.music.min(100) as i32,
             Effects => a.sfx.min(100) as i32,
@@ -686,6 +781,11 @@ impl Id {
             SmoothMotion => s.graphics.smooth_motion = on,
             DeepColour => s.graphics.deep_colour = on,
             Mute => s.audio.mute = on,
+            MuteAway => s.audio.mute_background = on,
+            Id::Listening => s.audio.output = crate::settings::Listening::ALL[at.min(2)],
+            Night => s.audio.night = on,
+            TextSize => s.game.text_size = step(&with_own(&TEXT_SIZES, offered.game.text_size)),
+            Id::ButtonPictures => s.game.button_pictures = crate::settings::ButtonPictures::ALL[at.min(3)],
             Master => s.audio.master = bar,
             Music => s.audio.music = bar,
             Effects => s.audio.sfx = bar,
@@ -712,7 +812,7 @@ impl Id {
     pub fn enabled(self, s: &Settings) -> bool {
         match self {
             Occlusion => s.graphics.msaa > 1,
-            Master | Music | Effects | Voices => !s.audio.mute,
+            Master | Music | Effects | Voices | Night | MuteAway | Id::Listening => !s.audio.mute,
             _ => true,
         }
     }

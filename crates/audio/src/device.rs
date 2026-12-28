@@ -12,14 +12,15 @@ use aerugo_platform::sdl3::audio::{
 use anyhow::{Result, anyhow};
 
 use crate::mixer::{Mixer, Sound, VoiceId, VoiceParams, Volumes};
+use crate::output::CHANNELS;
 
 /// The rate the mixer runs at when the device does not say its own.
 const RATE: u32 = 48_000;
 
 /// The device's own rate, so that sounds are resampled once, by us, and not again on their way out. (Not past 96 kHz:
 /// nothing in the game goes that high, and every step costs a weak processor.)
-fn device_rate(audio: &aerugo_platform::sdl3::AudioSubsystem) -> u32 {
-    let own = audio.default_playback_device().format().ok().and_then(|(spec, _)| spec.freq);
+fn rate_of(device: Option<&AudioSpec>) -> u32 {
+    let own = device.and_then(|spec| spec.freq);
     own.and_then(|f| u32::try_from(f).ok()).filter(|f| (44_100..=96_000).contains(f)).unwrap_or(RATE)
 }
 
@@ -43,6 +44,7 @@ struct Callback {
     mixer: Mixer,
     commands: Receiver<Command>,
     status: Arc<Mutex<Status>>,
+    channels: usize,
     buffer: Vec<f32>,
 }
 
@@ -58,9 +60,9 @@ impl AudioCallback<f32> for Callback {
                 Command::Volumes(v) => self.mixer.volumes = v,
             }
         }
-        // `requested` counts samples of both channels; mix whole frames.
-        let frames = (requested.max(0) as usize).div_ceil(2);
-        self.buffer.resize(frames * 2, 0.0);
+        // `requested` counts samples of all channels; mix whole frames.
+        let frames = (requested.max(0) as usize).div_ceil(self.channels);
+        self.buffer.resize(frames * self.channels, 0.0);
         self.mixer.render(&mut self.buffer);
         let _ = stream.put_data_f32(&self.buffer);
         if let Ok(mut s) = self.status.try_lock() {
@@ -76,6 +78,8 @@ pub struct AudioOutput {
     commands: Sender<Command>,
     next: AtomicU64,
     status: Arc<Mutex<Status>>,
+    /// There are speakers around the player.
+    pub surround: bool,
 }
 
 impl std::fmt::Debug for AudioOutput {
@@ -87,18 +91,22 @@ impl std::fmt::Debug for AudioOutput {
 impl AudioOutput {
     pub fn open(sdl: &Sdl) -> Result<AudioOutput> {
         let audio = sdl.audio().map_err(|e| anyhow!("SDL audio: {e}"))?;
-        let rate = device_rate(&audio);
-        let spec =
-            AudioSpec { freq: Some(rate as i32), channels: Some(2), format: Some(AudioFormat::f32_sys()) };
+        let device = audio.default_playback_device().format().ok().map(|(spec, _)| spec);
+        let rate = rate_of(device.as_ref());
+        // (Six channels where there are speakers for them; what they are given is the player's choice.)
+        let many = device.as_ref().and_then(|d| d.channels).is_some_and(|c| c as usize >= CHANNELS);
+        let channels = if many { CHANNELS } else { 2 };
+        let format = Some(AudioFormat::f32_sys());
+        let spec = AudioSpec { freq: Some(rate as i32), channels: Some(channels as i32), format };
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
-        let callback =
-            Callback { mixer: Mixer::new(rate), commands: rx, status: status.clone(), buffer: Vec::new() };
+        let mixer = Mixer::with_channels(rate, channels);
+        let callback = Callback { mixer, commands: rx, status: status.clone(), channels, buffer: Vec::new() };
         let stream =
             audio.open_playback_stream(&spec, callback).map_err(|e| anyhow!("opening audio output: {e}"))?;
         stream.resume().map_err(|e| anyhow!("starting audio output: {e}"))?;
-        log::info!("audio output open: {rate} Hz stereo float");
-        Ok(AudioOutput { _stream: stream, commands: tx, next: AtomicU64::new(1), status })
+        log::info!("audio output open: {rate} Hz, {channels} channels, float");
+        Ok(AudioOutput { surround: many, _stream: stream, commands: tx, next: AtomicU64::new(1), status })
     }
 
     pub fn play(&self, sound: Sound, params: VoiceParams) -> VoiceId {

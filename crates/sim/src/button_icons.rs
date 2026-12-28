@@ -66,6 +66,32 @@ pub const SLOT_BITS: [u16; 14] =
 /// The keyboard's second keys' slots (49–62).
 pub const SECOND_KEYS: usize = 49;
 
+/// Whose pictures a text's buttons show (Aerugo's own setting; the remaster's follow the device last used).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum Pictures {
+    #[default]
+    LastUsed,
+    Keyboard,
+    Xbox,
+    PlayStation,
+}
+
+static PICTURES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_pictures(p: Pictures) {
+    PICTURES.store(p as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn pictures() -> Pictures {
+    match PICTURES.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Pictures::Keyboard,
+        2 => Pictures::Xbox,
+        3 => Pictures::PlayStation,
+        _ => Pictures::LastUsed,
+    }
+}
+
 /// The sheet a button's picture is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sheet {
@@ -77,6 +103,18 @@ pub enum Sheet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ButtonIcons {
     pub pad: bool,
+}
+
+impl ButtonIcons {
+    /// By the setting; `pad`: a pad was used last.
+    pub fn shown(pad: bool) -> ButtonIcons {
+        let pad = match pictures() {
+            Pictures::LastUsed => pad,
+            Pictures::Keyboard => false,
+            Pictures::Xbox | Pictures::PlayStation => true,
+        };
+        ButtonIcons { pad }
+    }
 }
 
 /// The pad bits' binding slots (6e6730's second table at +0xb0: 6e7300 looks up the bits 8b1350 names there).

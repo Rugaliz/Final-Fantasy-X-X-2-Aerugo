@@ -108,6 +108,8 @@ pub struct App {
     renderer: Renderer,
     egui: EguiSdl,
     limiter: FrameLimiter,
+    /// Another window has the keyboard.
+    away: bool,
     quads: Vec<Quad>,
     ui: UiState,
     /// Settings as last applied, to detect edits.
@@ -241,6 +243,7 @@ impl App {
             pad_script: PadScript::from_env(),
             platform,
             egui,
+            away: false,
             limiter: FrameLimiter::new(Some(settings.graphics.frame_limit)),
             quads: Vec::new(),
             ui,
@@ -327,7 +330,7 @@ impl App {
             let settings = &self.ui.settings;
             if let Some(v) = &mut self.ui.viewer {
                 v.set_audio(
-                    settings.audio.volumes(),
+                    settings.audio.volumes(self.away),
                     settings.game.voice == VoiceLanguage::Japanese,
                     settings.game.music == MusicSet::Original,
                 );
@@ -463,6 +466,8 @@ impl App {
             log::warn!("{e:#}");
         }
         aerugo_sim::button_icons::set_bindings(&settings.game.key_bindings);
+        aerugo_sim::button_icons::set_pictures(settings.game.button_pictures.shown());
+        crate::viewer::field::TEXT_SIZE.store(settings.game.text_size, std::sync::atomic::Ordering::Relaxed);
         if !v.esc_menu_up() && self.esc_offered.as_ref() != Some(&*settings) {
             let pages = options::esc_pages(settings, &self.ui.facts, v.language());
             v.set_esc_settings(&settings.game.key_bindings, pages);
@@ -562,7 +567,11 @@ impl App {
                 Event::KeyUp { scancode: Some(s), .. } => {
                     self.keys_held.remove(&s);
                 }
-                Event::Window { win_event: WindowEvent::FocusLost, .. } => self.keys_held.clear(),
+                Event::Window { win_event: WindowEvent::FocusLost, .. } => {
+                    self.keys_held.clear();
+                    self.away = true;
+                }
+                Event::Window { win_event: WindowEvent::FocusGained, .. } => self.away = false,
                 _ => {}
             }
         }

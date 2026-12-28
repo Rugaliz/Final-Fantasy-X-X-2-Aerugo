@@ -1,6 +1,7 @@
 //! The mixer: voices playing sounds at any rate, mixed in 32-bit float to stereo at the device rate, then
 //! through a peak limiter.
 
+use crate::output::{CHANNELS, Frame, Output, Shaping};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -45,11 +46,15 @@ pub struct Volumes {
     pub music: f32,
     pub voice: f32,
     pub sfx: f32,
+    /// What it is heard with.
+    pub output: Output,
+    /// Loud and quiet brought nearer to each other.
+    pub night: bool,
 }
 
 impl Default for Volumes {
     fn default() -> Self {
-        Volumes { master: 1.0, music: 1.0, voice: 1.0, sfx: 1.0 }
+        Volumes { master: 1.0, music: 1.0, voice: 1.0, sfx: 1.0, output: Output::Stereo, night: false }
     }
 }
 
@@ -177,14 +182,14 @@ impl Ramp {
     }
 }
 
-/// Peak limiter, stereo-linked: it hears some 5 ms ahead, so its gain is down before a peak comes and the wave keeps
+/// Peak limiter, the channels linked: it hears some 5 ms ahead, so its gain is down before a peak comes and the wave keeps
 /// its shape (one that acts on the peak itself cuts the wave's top off: the very clipping it is there to stop).
 #[derive(Debug, Clone)]
 pub struct Limiter {
     pub threshold: f32,
     release: f32,
     /// The frames that wait, and for each the gain it asks for.
-    ahead: std::collections::VecDeque<([f32; 2], f32)>,
+    ahead: std::collections::VecDeque<(Frame, f32)>,
     /// The envelope: the lowest gain asked for over the window, released slowly; its last values and their sum.
     envelope: f32,
     last: std::collections::VecDeque<f32>,
@@ -201,7 +206,7 @@ impl Limiter {
             threshold: 0.98,
             // About 80 ms to recover.
             release: 1.0 - (-1.0 / (0.08 * rate as f32)).exp(),
-            ahead: std::iter::repeat_n(([0.0; 2], 1.0), Self::AHEAD).collect(),
+            ahead: std::iter::repeat_n((Frame::default(), 1.0), Self::AHEAD).collect(),
             envelope: 1.0,
             last: std::iter::repeat_n(1.0, Self::AHEAD + 1).collect(),
             sum: (Self::AHEAD + 1) as f64,
@@ -209,8 +214,8 @@ impl Limiter {
         }
     }
 
-    pub fn process(&mut self, frame: &mut [f32; 2]) {
-        let peak = frame[0].abs().max(frame[1].abs());
+    pub fn process(&mut self, frame: &mut Frame) {
+        let peak = frame.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         let asked = if peak > self.threshold { self.threshold / peak } else { 1.0 };
         self.ahead.push_back((*frame, asked));
         // (Nothing is too loud nearly always: then there is nothing to look through.)
@@ -232,7 +237,7 @@ impl Limiter {
         self.sum += f64::from(self.envelope) - f64::from(gone);
         self.gain = (self.sum / self.last.len() as f64).min(1.0) as f32;
         let (out, _) = self.ahead.pop_front().unwrap_or_default();
-        *frame = [out[0] * self.gain, out[1] * self.gain];
+        *frame = out.map(|v| v * self.gain);
     }
 
     pub fn gain(&self) -> f32 {
@@ -251,12 +256,23 @@ pub struct Mixer {
     /// The master volume on its way to its setting.
     master: Option<f32>,
     limiter: Limiter,
+    /// How many channels go out (2 or [`CHANNELS`]), and what makes them of the mix.
+    channels: usize,
+    shaping: Shaping,
+    /// The block's mix of both sides, and what belongs in the middle.
+    mix: Vec<f32>,
+    middle: Vec<f32>,
     /// Peak of the last block before the limiter, for meters.
     pub last_peak: f32,
 }
 
 impl Mixer {
     pub fn new(rate: u32) -> Mixer {
+        Mixer::with_channels(rate, 2)
+    }
+
+    /// A mixer for an output of 2 or [`CHANNELS`] channels.
+    pub fn with_channels(rate: u32, channels: usize) -> Mixer {
         Mixer {
             rate: rate.max(1),
             voices: Vec::new(),
@@ -265,6 +281,10 @@ impl Mixer {
             volumes: Volumes::default(),
             master: None,
             limiter: Limiter::new(rate.max(1)),
+            channels: if channels >= CHANNELS { CHANNELS } else { 2 },
+            shaping: Shaping::new(rate.max(1)),
+            mix: Vec::new(),
+            middle: Vec::new(),
             last_peak: 0.0,
         }
     }
@@ -347,10 +367,18 @@ impl Mixer {
         self.voices.iter().filter(|v| !v.ending).count() + self.streams.iter().filter(|s| !s.ending).count()
     }
 
-    /// Mix into interleaved stereo `out` (overwrites it).
+    /// Mix into `out`, its channels interleaved (overwrites it).
     pub fn render(&mut self, out: &mut [f32]) {
-        out.fill(0.0);
-        let frames = out.len() / 2;
+        let frames = out.len() / self.channels;
+        let output = match self.volumes.output {
+            Output::Surround if self.channels < CHANNELS => Output::Stereo,
+            output => output,
+        };
+        let (mut mix, mut middle) = (std::mem::take(&mut self.mix), std::mem::take(&mut self.middle));
+        mix.clear();
+        mix.resize(2 * frames, 0.0);
+        middle.clear();
+        middle.resize(frames, 0.0);
         let rate = f64::from(self.rate);
         let mut finished = Vec::new();
         let step = |v: &Voice| f64::from(v.sound.rate) / rate * f64::from(v.params.pitch.max(0.01));
@@ -410,8 +438,12 @@ impl Mixer {
                 let l = at(0);
                 let r = if ch == 1 { l } else { at(1) };
                 let [gl, gr] = v.ramp.next();
-                out[2 * f] += l * gl;
-                out[2 * f + 1] += r * gr;
+                if output == Output::Surround && v.params.bus == Bus::Voice {
+                    middle[f] += (l * gl + r * gr) * std::f32::consts::FRAC_1_SQRT_2;
+                } else {
+                    mix[2 * f] += l * gl;
+                    mix[2 * f + 1] += r * gr;
+                }
                 v.pos += step;
                 if let Some((a, b)) = loop_range
                     && v.pos > b as f64 + 1.0
@@ -423,18 +455,23 @@ impl Mixer {
             v.looped = looped;
         }
         self.voices.retain(|v| !finished.contains(&v.id));
-        self.render_streams(out);
+        self.render_streams(&mut mix);
         let mut peak = 0.0f32;
         let glide = 1.0 - (-1.0 / (0.005 * self.rate as f32)).exp();
-        for frame in out.chunks_exact_mut(2) {
+        for ((frame, mix), middle) in
+            out.chunks_exact_mut(self.channels).zip(mix.chunks_exact(2)).zip(&middle)
+        {
             // (Towards its setting over some 10 ms: a slider's steps would click.)
             let master = self.master.get_or_insert(self.volumes.master);
             *master += (self.volumes.master - *master) * glide;
-            let mut fr = [frame[0] * *master, frame[1] * *master];
-            peak = peak.max(fr[0].abs()).max(fr[1].abs());
+            // (The night mode hears the game before the player's own volume: a quiet setting is not brought up again.)
+            let mut fr = self.shaping.next([mix[0], mix[1]], *middle, output, self.volumes.night);
+            fr.iter_mut().for_each(|v| *v *= *master);
+            peak = fr.iter().fold(peak, |m, v| m.max(v.abs()));
             self.limiter.process(&mut fr);
-            frame.copy_from_slice(&fr);
+            frame.copy_from_slice(&fr[..self.channels]);
         }
+        (self.mix, self.middle) = (mix, middle);
         self.last_peak = peak;
     }
 }
@@ -535,7 +572,7 @@ mod tests {
 
     #[test]
     fn buses_have_their_volumes_under_the_master() {
-        let volumes = Volumes { master: 0.5, music: 0.2, voice: 1.0, sfx: 0.4 };
+        let volumes = Volumes { master: 0.5, music: 0.2, voice: 1.0, sfx: 0.4, ..Volumes::default() };
         for (bus, part) in [(Bus::Music, 0.1), (Bus::Voice, 0.5), (Bus::Sfx, 0.2), (Bus::Other, 0.5)] {
             let (l, r) = sides(bus, 0.0, volumes);
             assert!((l - 0.25 * part).abs() < 1e-3 && (r - l).abs() < 1e-6, "{bus:?} {l}");
@@ -740,5 +777,25 @@ mod tests {
         m.render(&mut out);
         let right = out.iter().skip(1).step_by(2).fold(0.0f32, |a, &b| a.max(b.abs()));
         assert!(right < 1e-6);
+    }
+
+    /// On six channels: the voices come from the centre and nothing else does; without surround only the front plays.
+    #[test]
+    fn surround_puts_voices_in_the_centre() {
+        let heard = |output, bus| {
+            let mut m = Mixer::with_channels(48000, CHANNELS);
+            m.volumes.output = output;
+            m.play(VoiceId(1), tone(48000, 200.0, 0.5, 0.5), VoiceParams { bus, ..VoiceParams::default() });
+            let mut out = vec![0.0; CHANNELS * 9600];
+            m.render(&mut out);
+            let mut most = Frame::default();
+            for f in out.chunks_exact(CHANNELS) {
+                (0..CHANNELS).for_each(|c| most[c] = most[c].max(f[c].abs()));
+            }
+            most.map(|v| v > 0.05)
+        };
+        assert_eq!(heard(Output::Surround, Bus::Voice), [false, false, true, false, false, false]);
+        assert_eq!(heard(Output::Surround, Bus::Sfx), [true, true, false, false, true, true]);
+        assert_eq!(heard(Output::Stereo, Bus::Voice), [true, true, false, false, false, false]);
     }
 }
