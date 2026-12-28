@@ -45,6 +45,12 @@ impl Platform {
             Some(fit) => Self::room(&video).map_or((config.width, config.height), fit),
             None => (config.width, config.height),
         };
+        // (Full screen from a window that fits: one as large as the display is first squeezed between the system's bars, and
+        // some window managers leave it at that size. A display's variable rate then never comes on.)
+        let (width, height) = match (config.fullscreen, Self::room(&video)) {
+            (true, Some(room)) => fitting((width, height), room),
+            _ => (width, height),
+        };
         let mut builder = video.window(&config.title, width, height);
         builder.vulkan().resizable().high_pixel_density().position_centered();
         let mut window = builder.build().context("creating the window")?;
@@ -78,6 +84,13 @@ impl Platform {
     /// The window's size (its client area).
     pub fn set_window_size(&mut self, width: u32, height: u32) -> Result<()> {
         self.window.set_size(width, height).map_err(|e| anyhow!("window size: {e}"))
+    }
+
+    /// Whether the window covers its display, as a full-screen one has to (none when the display cannot be told).
+    pub fn covers_display(&self) -> Option<bool> {
+        let b = self.window.get_display().ok()?.get_bounds().ok()?;
+        let (w, h) = self.window.size();
+        Some(w >= b.width() && h >= b.height())
     }
 
     /// The window's client area made this large, in the middle of its display.
@@ -115,6 +128,12 @@ impl Platform {
             .map(|ms| ms.iter().map(|m| (m.w.max(0) as u32, m.h.max(0) as u32)).collect())
             .unwrap_or_default()
     }
+}
+
+/// A window's size that leaves some of the display's `room` free, its shape kept.
+pub fn fitting((w, h): (u32, u32), room: (u32, u32)) -> (u32, u32) {
+    let k = (room.0 as f32 * 0.85 / w.max(1) as f32).min(room.1 as f32 * 0.85 / h.max(1) as f32).min(1.0);
+    ((w as f32 * k) as u32, (h as f32 * k) as u32)
 }
 
 /// The user's documents folder (where Windows games keep their saves).
@@ -319,6 +338,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aerugo-platform-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_window_leaves_room() {
+        assert_eq!(fitting((3440, 1440), (3440, 1400)), (2842, 1190));
+        assert_eq!(fitting((1280, 720), (3440, 1400)), (1280, 720));
     }
 
     #[test]

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Foreign pictures now and then,** most of all in Blitzball, are gone: with smooth motion the haze before the camera stood still for
+  a moment every two seconds and swept through the picture, and a camera swinging close round a player jerked.
+- **Full ambient occlusion and contact shadows** cost about a third of what they did.
+- **FreeSync / G-Sync** comes on where it did not: the full-screen window could be left a little shorter than the display. With it the
+  game no longer waits for the display while the display waits for the game (about 60 pictures a second in place of 157).
 - **Contact shadows** have soft edges, and the **full ambient occlusion** no longer shows triangles on clothes and skin, nor dotted
   lines where two pieces of the scenery meet.
 - Weapons held in scenes move as in battle: the Brotherhood's tassels hang instead of standing out stiffly.

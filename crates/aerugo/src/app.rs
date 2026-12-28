@@ -105,6 +105,8 @@ pub struct App {
     esc_offered: Option<Settings>,
     /// The window is the launcher's: its own size, never the full screen.
     launcher_window: bool,
+    /// Since when the full screen is waited for, and how often it was asked for again.
+    full_screen: (Instant, u32),
     renderer: Renderer,
     egui: EguiSdl,
     limiter: FrameLimiter,
@@ -258,6 +260,7 @@ impl App {
             last_save: Instant::now(),
             esc_offered: None,
             launcher_window: !straight,
+            full_screen: (Instant::now(), 0),
             last_frame: Instant::now(),
             frame_log: std::env::var_os("AERUGO_FRAME_LOG").map(|_| FrameLog::default()),
             quit: false,
@@ -309,7 +312,11 @@ impl App {
             };
             self.limiter.set_limit(Some(limit));
             self.limiter.wait();
-            self.renderer.wait_shown();
+            // (A display of a variable rate shows a picture when it is handed in: to wait here for the last one while it waits
+            // for the next would hold both up until the display's slowest rate. The limit keeps the queue empty there.)
+            if !self.applied.graphics.variable_rate {
+                self.renderer.wait_shown();
+            }
             let now = Instant::now();
             let elapsed = now - self.last_frame;
             self.last_frame = now;
@@ -339,6 +346,7 @@ impl App {
                 );
             }
             self.renderer.resize(self.platform.drawable_size());
+            self.settle_full_screen();
 
             self.quads.clear();
             if self.ui.screen == Screen::TestScene {
@@ -476,6 +484,35 @@ impl App {
         }
     }
 
+    /// A full-screen window that does not cover the display after a moment is asked to again, a few times; it is said how it
+    /// came out (a variable display rate needs it whole).
+    fn settle_full_screen(&mut self) {
+        let full = !self.launcher_window && self.ui.settings.window.fullscreen;
+        let (since, asked) = &mut self.full_screen;
+        if !full {
+            (*since, *asked) = (Instant::now(), 0);
+            return;
+        }
+        if *asked > 3 || since.elapsed() < Duration::from_millis(700) {
+            return;
+        }
+        let size = self.platform.drawable_size();
+        if self.platform.covers_display() != Some(false) {
+            let rate = self.platform.refresh_rate().unwrap_or(0.0);
+            log::info!("full screen: {}x{}, the display at {rate:.0} a second", size.0, size.1);
+            *asked = 4;
+            return;
+        }
+        *asked += 1;
+        *since = Instant::now();
+        log::warn!("full screen: the window is only {}x{}, asked again", size.0, size.1);
+        for on in [false, true] {
+            if let Err(e) = self.platform.set_fullscreen(on) {
+                log::warn!("{e:#}");
+            }
+        }
+    }
+
     /// The launcher has a window of its own size, never the full screen; a game or tool the one of the settings.
     fn window_for_screen(&mut self) {
         let launcher = self.ui.screen == Screen::Launcher;
@@ -494,7 +531,11 @@ impl App {
         if !full && let Err(e) = self.platform.set_fullscreen(false) {
             log::warn!("{e:#}");
         }
-        // (Also under the full screen: the size it has when that is left.)
+        // (Also under the full screen: the size it has when that is left; one that fits, see `Platform::new`.)
+        let size = match (full, self.platform.window_room()) {
+            (true, Some(room)) => aerugo_platform::fitting(size, room),
+            _ => size,
+        };
         if let Err(e) = self.platform.center_window(size.0, size.1) {
             log::warn!("{e:#}");
         }
