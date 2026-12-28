@@ -6,11 +6,8 @@
 @group(1) @binding(6) var light_out: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(7) var place_out: texture_storage_2d<rgba16float, write>;
 
-const SHADOWS: i32 = 3;
+const SHADOWS: i32 = 4;
 const LOOKS: i32 = 6;
-// How wide the light is (the tangent of half its angle), on characters and on the ground.
-const WIDE: f32 = 0.11;
-const WIDE_ON_GROUND: f32 = 0.03;
 
 var<private> size: vec2<i32>;
 
@@ -31,25 +28,6 @@ fn lies(p: vec2<i32>, here: vec3<f32>) -> vec3<f32> {
     let x = select(r, l, abs(l.z) < abs(r.z));
     let y = select(d, u, abs(u.z) < abs(d.z));
     return normalize(cross(y, x));
-}
-
-// The surface's direction: the game keeps its normals as numbers from 0 to 1, what is below 0 is lost (as in occlude.comp).
-fn faces(kept: vec3<f32>, rough: vec3<f32>) -> vec3<f32> {
-    let known = dot(kept, kept);
-    if (known < 0.0004) {
-        return rough;
-    }
-    let trusted = smoothstep(0.02, 0.2, kept.z);
-    let gone = select(vec3<f32>(0.0), vec3<f32>(1.0), kept < vec3<f32>(0.004));
-    var n = kept;
-    if (any(gone > vec3<f32>(0.5))) {
-        let seen = max(-rough, vec3<f32>(0.0)) * gone;
-        let left = sqrt(max(1.0 - known, 0.0));
-        let share = max(seen, 0.02 * gone);
-        n = kept - mix(seen, share * (left / length(share)), smoothstep(0.45, 0.75, left));
-    }
-    n = normalize(n);
-    return normalize(mix(rough, n, trusted * smoothstep(0.7, 0.92, dot(rough, n))));
 }
 
 fn half_put(to: vec2<i32>, light: vec4<f32>, place: vec4<f32>) {
@@ -87,37 +65,20 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let to_eye = normalize(-here);
     var n = faces(mark.rgb, rough);
     n = normalize(n + to_eye * max(0.02 - dot(n, to_eye), 0.0));
-    half_put(to, vec4<f32>(1.0), vec4<f32>(n, z));
+    let who = select(1.0, 2.0, character);
+    half_put(to, vec4<f32>(1.0, 1.0, 1.0, told_of(who, 1.0)), vec4<f32>(n, z));
 
-    // Into the world: from a little off the surface, by what a point covers there and what the models' flat triangles stand
-    // off from their round look.
-    let to_world = mat3x3<f32>(scene.world[0].xyz, scene.world[1].xyz, scene.world[2].xyz);
-    let faced = to_world * n;
-    let flat_faced = to_world * rough;
     let grain = z * 2.0 / (scene.lens.y * f32(size.y));
-    let from_here = (scene.world * vec4<f32>(here, 1.0)).xyz + flat_faced * (grain * 1.5 + select(0.03, 0.2, character));
+    let spot = spot_of(here, n, rough, grain, character);
+    let faced = spot.faced;
+    let flat_faced = spot.lies;
+    let from_here = spot.place;
     let at = vec2<f32>(to);
     let turn = noise(at);
     let start = noise(at.yx + vec2<f32>(31.0, 17.0));
 
     // The light's way.
-    var lit = 1.0;
-    if (character) {
-        lit = 1.0 - shade(from_here, faced, flat_faced, scene.on_characters, WIDE, turn, start) * scene.on_characters.w;
-    } else if (scene.on_scenery.w > 0.0) {
-        // Where the scenery itself is in the light's way the shade is painted already (or there is a roof): there only what stands
-        // right over the ground darkens it, as in the game. (Most ground has no character in its light at all: so that is asked
-        // first, the far longer way through the scenery only where it matters.)
-        let thrown = shade(from_here, faced, flat_faced, scene.on_scenery, WIDE_ON_GROUND, turn, start);
-        let over = shade(from_here, faced, flat_faced, scene.up, WIDE_ON_GROUND, turn, start);
-        if (thrown > 0.0 || over > 0.0) {
-            if (blocked(from_here + flat_faced * 0.3, scene.on_scenery.xyz, 400.0, SCENERY)) {
-                lit = 1.0 - over * scene.up.w;
-            } else {
-                lit = 1.0 - thrown * scene.on_scenery.w;
-            }
-        }
-    }
+    let lit = lit_at(spot, SHADOWS, turn, start);
 
     // About it: how near things are, and what colour the painted ones have.
     var open = 1.0;
@@ -199,8 +160,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             magic = magic * scene.more.z;
         }
     }
-    let whole = tint * (open * lit) + magic;
-    textureStore(light_out, to, vec4<f32>(mix(vec3<f32>(1.0), whole, fade), select(0.5, 1.0, character)));
+    // (Magic shines also where the light does not come: there less is missing.)
+    let own = brightness(tint) * open;
+    let missing = (1.0 - lit) * own / max(own + brightness(magic), 0.01);
+    let whole = mix(vec3<f32>(1.0), tint * open + magic, fade);
+    textureStore(light_out, to, vec4<f32>(whole, told_of(who, 1.0 - missing * fade)));
 }
 
 fn given(g: i32, here: vec3<f32>, faced: vec3<f32>) -> f32 {
@@ -212,44 +176,3 @@ fn given(g: i32, here: vec3<f32>, faced: vec3<f32>) -> f32 {
     return k * k * clamp(dot(way / max(far, 0.001), faced) * 0.8 + 0.2, 0.0, 1.0) * glow.colour.a;
 }
 
-// How far off a character is in the way (less than 0: none).
-fn meet_character(origin: vec3<f32>, way: vec3<f32>, far: f32) -> f32 {
-    var q: ray_query;
-    rayQueryInitialize(&q, bodies, RayDesc(RAY_FLAG_NONE, CHARACTER, 0.0, far, origin, way));
-    while (rayQueryProceed(&q)) {
-        if (is_there(rayQueryGetCandidateIntersection(&q))) {
-            rayQueryConfirmIntersection(&q);
-        }
-    }
-    let c = rayQueryGetCommittedIntersection(&q);
-    return select(c.t, -1.0, c.kind == RAY_QUERY_INTERSECTION_NONE);
-}
-
-// How much characters keep of a light that shines from `light`, 0 to 1.
-fn shade(
-    here: vec3<f32>,
-    faced: vec3<f32>,
-    flat_faced: vec3<f32>,
-    light: vec4<f32>,
-    width: f32,
-    turn: f32,
-    start: f32,
-) -> f32 {
-    let facing = dot(faced, light.xyz);
-    if (light.w <= 0.0 || facing <= 0.02 || dot(flat_faced, light.xyz) <= 0.0) {
-        return 0.0;
-    }
-    let sides = across(light.xyz);
-    var dark = 0.0;
-    for (var r = 0; r < SHADOWS; r++) {
-        let phi = (f32(r) + turn) * 2.0 * PI / f32(SHADOWS);
-        let wide = width * sqrt((f32(r) + start) / f32(SHADOWS));
-        let way = normalize(light.xyz + sides * vec2<f32>(cos(phi), sin(phi)) * wide);
-        let m = meet_character(here, way, scene.more.x);
-        if (m >= 0.0) {
-            // (The higher over it, the fainter.)
-            dark += 1.0 - smoothstep(0.35, 1.0, m / scene.more.x);
-        }
-    }
-    return dark / f32(SHADOWS) * smoothstep(0.02, 0.3, facing);
-}
