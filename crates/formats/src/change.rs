@@ -1,6 +1,8 @@
 //! Making a changed game file out of the game's own and a mod's file in a common format (see [`aerugo_vfs::mods`]).
 
 pub mod cluster;
+pub mod gltf;
+pub mod model;
 pub mod picture;
 pub mod sound;
 
@@ -22,6 +24,20 @@ impl Convert for Converter {
                 let had_levels = picture::has_levels(&cluster);
                 let picture = picture::Picture::read(&c.name, data)?;
                 made = picture::into_cluster(&cluster, &picture.with_levels(had_levels))?;
+            }
+            return Ok(made);
+        }
+        if path.ends_with(".dae.phyre") {
+            // (A model replaces the whole too.)
+            if let Some((_, data)) = changes.last() {
+                let cluster = Cluster::parse(made).map_err(|e| format!("the game's file: {e}"))?;
+                made = model::into_cluster(&cluster, data)?;
+            }
+            return Ok(made);
+        }
+        if path.ends_with(".mgrp") {
+            for (c, data) in changes {
+                made = model::into_motions(&made, data).map_err(|e| format!("{}: {e}", c.name))?;
             }
             return Ok(made);
         }
