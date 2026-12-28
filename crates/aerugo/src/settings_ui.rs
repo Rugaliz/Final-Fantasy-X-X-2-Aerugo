@@ -193,6 +193,11 @@ impl Panel {
                                 id.set(settings, &defaults, facts, id.value(&defaults, facts));
                             }
                         }
+                        let hint = "Everything on this page as the remaster has it at its highest quality";
+                        let of_it = section.ids().iter().any(|id| id.remaster(facts).is_some());
+                        if of_it && ui.button("As the remaster").on_hover_text(hint).clicked() {
+                            section.ids().iter().for_each(|id| id.set_as_remaster(settings, facts));
+                        }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                             ui.add(
                                 egui::Label::new(RichText::new(text).size(13.0).color(colours::WEAK)).wrap(),
@@ -337,6 +342,18 @@ pub fn row<R>(
     enabled: bool,
     control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (R, egui::Rect) {
+    noted_row(ui, k, label, None, enabled, control)
+}
+
+/// A row with a small note beside its label, and whether that is to catch the eye.
+fn noted_row<R>(
+    ui: &mut egui::Ui,
+    k: usize,
+    label: &str,
+    note: Option<(String, bool)>,
+    enabled: bool,
+    control: impl FnOnce(&mut egui::Ui) -> R,
+) -> (R, egui::Rect) {
     let size = vec2(ui.available_width(), 32.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     if k.is_multiple_of(2) {
@@ -351,6 +368,11 @@ pub fn row<R>(
         egui::UiBuilder::new().max_rect(text).layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     left.add(egui::Label::new(RichText::new(label).size(15.0).color(colour)).truncate().selectable(false));
+    if let Some((note, loud)) = note {
+        let colour = if loud { colours::ORANGE } else { colours::WEAK.gamma_multiply(0.75) };
+        left.add_space(4.0);
+        left.add(egui::Label::new(RichText::new(note).size(12.0).color(colour)).truncate().selectable(false));
+    }
     let right = egui::Rect::from_min_max(egui::pos2(inner.max.x - share, inner.min.y), inner.max);
     let mut right = ui.new_child(
         egui::UiBuilder::new()
@@ -368,24 +390,29 @@ pub fn row<R>(
 fn option_row(ui: &mut egui::Ui, k: usize, id: Id, settings: &mut Settings, facts: &Facts) -> bool {
     let value = id.value(settings, facts);
     let label = id.label().english;
-    let (new, rect) = row(ui, k, &label, id.enabled(settings), |ui| match id.kind(settings, facts) {
-        Kind::Switch => {
-            let mut on = value != 0;
-            let r = switch(ui, &mut on);
-            (i32::from(on), r)
-        }
-        Kind::Bar => {
-            let mut v = value;
-            ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(40.0);
-            let r = ui.add(egui::Slider::new(&mut v, 0..=100));
-            (v, r)
-        }
-        Kind::Choice(c) => {
-            let names: Vec<&str> = c.iter().map(|t| t.english.as_str()).collect();
-            let own = id == Id::Preset;
-            choice(ui, id, value, &names, own)
-        }
-    });
+    // (What the remaster has, in orange where the setting is another.)
+    let remaster = id.remaster(facts);
+    let changed = !id.as_remaster(settings, facts);
+    let note = remaster.as_ref().map(|r| (format!("Remaster: {r}"), changed));
+    let (new, rect) =
+        noted_row(ui, k, &label, note, id.enabled(settings), |ui| match id.kind(settings, facts) {
+            Kind::Switch => {
+                let mut on = value != 0;
+                let r = switch(ui, &mut on);
+                (i32::from(on), r)
+            }
+            Kind::Bar => {
+                let mut v = value;
+                ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(40.0);
+                let r = ui.add(egui::Slider::new(&mut v, 0..=100));
+                (v, r)
+            }
+            Kind::Choice(c) => {
+                let names: Vec<&str> = c.iter().map(|t| t.english.as_str()).collect();
+                let own = id == Id::Preset;
+                choice(ui, id, value, &names, own, remaster.as_deref())
+            }
+        });
     let (v, response) = new;
     if v != value {
         let offered = settings.clone();
@@ -432,6 +459,7 @@ fn choice(
     value: i32,
     names: &[&str],
     last_is_shown_only: bool,
+    remaster: Option<&str>,
 ) -> (i32, egui::Response) {
     let mut v = value;
     let n = names.len() as i32 - i32::from(last_is_shown_only);
@@ -443,7 +471,11 @@ fn choice(
         .truncate()
         .show_ui(ui, |ui| {
             for (k, name) in names.iter().take(n.max(0) as usize).enumerate() {
-                ui.selectable_value(&mut v, k as i32, *name);
+                let text = match remaster == Some(*name) {
+                    true => format!("{name}  (remaster)"),
+                    false => (*name).to_owned(),
+                };
+                ui.selectable_value(&mut v, k as i32, text);
             }
         })
         .response;

@@ -900,6 +900,63 @@ impl Id {
         }
     }
 
+    /// What the remaster itself has (its highest quality), in words; none where that is no question of its look: the window,
+    /// the display's rate, the volumes and the languages.
+    pub fn remaster(self, facts: &Facts) -> Option<String> {
+        if !self.is_of_the_remaster() {
+            return None;
+        }
+        let s = Settings::remaster();
+        let value = self.value(&s, facts);
+        Some(match self.kind(&s, facts) {
+            Kind::Switch => if value != 0 { "On" } else { "Off" }.to_owned(),
+            Kind::Bar => value.to_string(),
+            Kind::Choice(c) => c.get(value as usize)?.english.clone(),
+        })
+    }
+
+    fn is_of_the_remaster(self) -> bool {
+        !matches!(
+            self,
+            WindowSize
+                | FullScreen
+                | Sync
+                | FrameLimit
+                | VariableRate
+                | KeepWide
+                | Id::Preset
+                | Mute
+                | MuteAway
+                | Master
+                | Music
+                | Effects
+                | Voices
+                | Id::VoiceLanguage
+                | TextLanguage
+                | Vibration
+        )
+    }
+
+    /// Whether the setting is as the remaster has it (or it is no question of that).
+    pub fn as_remaster(self, s: &Settings, facts: &Facts) -> bool {
+        let own = match self.kind(s, facts) {
+            Kind::Switch => if self.value(s, facts) != 0 { "On" } else { "Off" }.to_owned(),
+            Kind::Bar => self.value(s, facts).to_string(),
+            Kind::Choice(c) => {
+                c.get(self.value(s, facts) as usize).map(|t| t.english.clone()).unwrap_or_default()
+            }
+        };
+        self.remaster(facts).is_none_or(|r| r == own)
+    }
+
+    /// The setting made as the remaster has it.
+    pub fn set_as_remaster(self, s: &mut Settings, facts: &Facts) {
+        if self.is_of_the_remaster() {
+            let remaster = Settings::remaster();
+            self.set(s, &remaster, facts, self.value(&remaster, facts));
+        }
+    }
+
     /// Whether Default gives the value back in the game's menu (the remaster leaves its display's alone: 6fcca0's −1).
     fn has_default(self) -> bool {
         !matches!(
@@ -1011,6 +1068,21 @@ mod tests {
         launcher.dedup();
         assert_eq!(game.len(), launcher.len());
         assert_eq!(launcher.len(), Id::ButtonPictures.number() as usize + 1, "an option in no section");
+    }
+
+    /// What Aerugo changes of the remaster without being asked is this and no more; the button takes all of it back.
+    #[test]
+    fn the_defaults_are_the_remasters_but_for_these() {
+        let f = facts();
+        let mut s = Settings::default();
+        let changed: Vec<Id> = all().filter(|id| !id.as_remaster(&s, &f)).collect();
+        assert_eq!(changed, [TextureEnlarge, SmoothMotion, DeepColour, Id::SkipScenes, SwapConfirm]);
+        s.graphics.render_scale = 75;
+        s.graphics.hdao = 4;
+        all().for_each(|id| id.set_as_remaster(&mut s, &f));
+        assert!(all().all(|id| id.as_remaster(&s, &f)));
+        assert_eq!(Occlusion.remaster(&f).as_deref(), Some("High"));
+        assert_eq!(WindowSize.remaster(&f), None);
     }
 
     /// Every value offered is taken and read back the same.

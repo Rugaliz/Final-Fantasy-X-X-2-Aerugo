@@ -412,6 +412,21 @@ impl Default for UiSettings {
     }
 }
 
+impl Settings {
+    /// The remaster as its makers set it, at its highest quality: nothing of Aerugo's own.
+    pub fn remaster() -> Settings {
+        let mut s = Settings::default();
+        s.graphics = s.graphics.with_preset(Preset::High);
+        s.graphics.texture_enlarge = 0;
+        s.graphics.smooth_motion = false;
+        s.graphics.deep_colour = false;
+        s.game.skip_scenes = SkipScenes::Never;
+        s.gamepad.swap_confirm = true;
+        s.sync_swap(true);
+        s
+    }
+}
+
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
