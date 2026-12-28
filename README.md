@@ -17,6 +17,8 @@ from your own copy of the Steam release and plays it with a new Vulkan renderer,
   wide screens, sharper textures, anti-aliasing, and a 3D resolution that follows what your graphics card can do.
 - **English or Japanese voices,** the arranged or the original music, texts in English, French, German, Italian and Spanish.
 - **Keyboard and gamepads,** with their own button pictures.
+- **Comfort:** cutscenes that can be skipped, larger message text, a photo mode, a page for your saves, a night mode and a mix for
+  headphones.
 - **Mods:** textures, models, animations, sounds, movies and the game's balance, from folders or zip files. See the
   [modding guide](docs/MODDING.md).
 - **A viewer** for the game's models, textures, music and movies, which also exports them.
@@ -48,6 +50,8 @@ The keys are the original PC version's; they can be changed in the settings. A g
 | V | menu |
 | Escape | pause and settings; skips a movie |
 | F11 or Alt+Enter | full screen |
+| cancel, held | skips the scene (see Settings → Game) |
+| F10 | photo mode |
 
 The settings are the same in the launcher and in the game's own menu.
 

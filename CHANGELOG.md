@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Cutscenes can be skipped:** hold cancel for a moment, or let the setting skip them all. The game's scripts run to the scene's
+  end unseen, so items, party and story are as if you had watched. Choices, battles and small games still wait for you.
+- **Photo mode** (F10, or both sticks pressed in): the game stands still, the camera flies, Enter saves a picture among your
+  pictures.
+- **Saves** have a page of their own in the launcher: where, when and with whom each was made; copies, backups, and removing
+  them without deleting anything.
+- **Sound:** a mix for headphones, surround for six speakers, a night mode, and no sound in the background if you like.
+- **Message text size** up to 150%, and a choice of button pictures: keyboard, Xbox or PlayStation.
+
 ## 0.2.0 (2026-12-28)
 
 - **Mods:** textures (PNG, DDS), models and animations (glTF), sounds and music (WAV, OGG), movies, and the game's balance as
