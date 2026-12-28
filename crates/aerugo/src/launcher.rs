@@ -1,9 +1,15 @@
-//! Game discovery and the launcher screen.
+//! Game discovery and the launcher screen: the games on the left, the original launcher's picture beside them (from the
+//! player's own files), and the settings, which open over the picture.
 
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 
-use aerugo_debug_ui::egui;
-use aerugo_vfs::{ArchiveId, ArchiveStatus, GameId, Install};
+use aerugo_debug_ui::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
+use aerugo_vfs::{ArchiveId, ArchiveStatus, GameId, Install, Language};
+
+use crate::options::Facts;
+use crate::settings::Settings;
+use crate::settings_ui::{Held, Names, Panel, Tab, colours, style};
 
 /// Where the install in use came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,10 +127,77 @@ pub enum LauncherAction {
     StartGame(GameId),
     OpenTestScene,
     OpenViewer,
-    OpenSettings,
     UseFolder(PathBuf),
     Rescan,
     Quit,
+}
+
+/// The size in points the launcher is laid out for, wide and tall: a larger or smaller window has it all larger or smaller.
+const WIDE: egui::Vec2 = vec2(1120.0, 630.0);
+const TALL: egui::Vec2 = vec2(480.0, 800.0);
+/// From this shape on (width over height) the picture stands beside the games, else over them.
+const WIDE_FROM: f32 = 1.15;
+
+/// How much larger than laid out everything is in a window of this size (in the system's own units).
+pub fn scale_for(width: u32, height: u32) -> f32 {
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    let base = if w / h >= WIDE_FROM { WIDE } else { TALL };
+    (w / base.x).min(h / base.y).clamp(0.6, 6.0)
+}
+
+/// The window's size on a display with this much room: 16:9, a good half of its height, and never past its edges.
+pub fn window_size(room: (u32, u32)) -> (u32, u32) {
+    let (w, h) = (room.0.max(320) as f32, room.1.max(320) as f32);
+    let height = (h * 0.62).min(w * 0.8 * 9.0 / 16.0);
+    // (A display that stands upright: a window that does too.)
+    if w < h {
+        let width = (w * 0.8).min(h * 0.62 * TALL.x / TALL.y);
+        return (width as u32, (width * TALL.y / TALL.x) as u32);
+    }
+    ((height * 16.0 / 9.0) as u32, height as u32)
+}
+
+/// The original launcher's picture without its own panel (the whole is 1280 × 720), and the part a flat strip shows.
+const PICTURE: &str = "metamenu/ps3data/menumetamenu/us/titlemenu.png";
+const PICTURE_SIZE: [f32; 2] = [1280.0, 720.0];
+const PICTURE_PART: Rect = Rect { min: pos2(457.0, 0.0), max: pos2(1280.0, 720.0) };
+const PICTURE_STRIP: Rect = Rect { min: pos2(457.0, 24.0), max: pos2(1280.0, 330.0) };
+
+/// What the launcher shows from the game's files, read on a thread of its own.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub picture: Option<(u32, u32, Vec<u8>)>,
+    names: Names,
+}
+
+fn read_found(install: &Install) -> Found {
+    let mut vfs = aerugo_vfs::Vfs::new();
+    if let Err(e) = vfs.mount_install(install) {
+        log::warn!("the launcher's picture: {e}");
+        return Found::default();
+    }
+    let picture = vfs.read(PICTURE).map_err(|e| e.to_string()).and_then(|d| rgba(&d));
+    let lines = aerugo_sim::main_menu::tables::lockit(&vfs, Language::English);
+    Found {
+        picture: picture.map_err(|e| log::warn!("{PICTURE}: {e}")).ok(),
+        names: Names::new(lines.iter().map(|l| String::from_utf8_lossy(l).into_owned()).collect()),
+    }
+}
+
+/// A PNG file's picture, four bytes a point.
+fn rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut d = png::Decoder::new(data);
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; r.output_buffer_size()];
+    let info = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(info.buffer_size());
+    let out = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        other => return Err(format!("unexpected colours: {other:?}")),
+    };
+    Ok((info.width, info.height, out))
 }
 
 #[derive(Debug, Default)]
@@ -135,16 +208,49 @@ pub struct Launcher {
     /// One-line message shown at the top (errors, CLI notes).
     pub notice: Option<String>,
     manual_path: String,
+    /// The settings are open.
+    pub settings_open: bool,
+    panel: Panel,
+    names: Names,
+    reading: Option<Receiver<Found>>,
+    picture: Option<egui::TextureId>,
+}
+
+/// What the launcher draws with.
+#[derive(Debug)]
+pub struct Shown<'a> {
+    pub settings: &'a mut Settings,
+    pub facts: &'a Facts,
+    pub held: &'a Held,
+    /// The graphics card in use.
+    pub device: &'a str,
 }
 
 impl Launcher {
     pub fn new(install: Option<(Install, InstallSource)>) -> Self {
-        let manual_path = install.as_ref().map(|(i, _)| i.root.display().to_string()).unwrap_or_default();
-        Self { pad: false, install, notice: None, manual_path }
+        let mut l = Self::default();
+        match install {
+            Some((install, source)) => l.set_install(install, source),
+            // Without the game there is one thing to do: say where it is.
+            None => l.show_launcher_page(),
+        }
+        l
+    }
+
+    fn show_launcher_page(&mut self) {
+        self.settings_open = true;
+        self.panel.tab = Tab::Launcher;
     }
 
     pub fn set_install(&mut self, install: Install, source: InstallSource) {
         self.manual_path = install.root.display().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let read = install.clone();
+        std::thread::spawn(move || tx.send(read_found(&read)).ok());
+        self.reading = Some(rx);
+        if !install.is_usable() {
+            self.show_launcher_page();
+        }
         self.install = Some((install, source));
     }
 
@@ -152,128 +258,360 @@ impl Launcher {
         self.install.as_ref().map(|(i, _)| i)
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<LauncherAction> {
-        let mut action = None;
-        egui::CentralPanel::default_margins().show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(24.0);
-                ui.heading(egui::RichText::new("Aerugo").size(40.0).strong());
-                ui.label("Final Fantasy X / X-2 source port");
-                ui.add_space(16.0);
-            });
-            if let Some(notice) = &self.notice {
-                ui.colored_label(ui.visuals().warn_fg_color, notice);
-                ui.add_space(8.0);
-            }
+    /// The picture read since the last call, to be made a texture ([`Launcher::set_picture`]).
+    pub fn take_picture(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        let found = self.reading.as_ref()?.try_recv().ok()?;
+        self.reading = None;
+        self.names = found.names;
+        found.picture
+    }
 
-            let width = ui.available_width().min(720.0);
-            ui.vertical_centered(|ui| {
-                ui.set_max_width(width);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.strong("Games");
-                    ui.add_space(4.0);
-                    for game in GameId::ALL {
-                        let status = entry_status(self.current(), game);
-                        ui.horizontal(|ui| {
-                            let enabled = status == EntryStatus::Ready;
-                            let button = egui::Button::new(game.title()).min_size(egui::vec2(260.0, 28.0));
-                            let button = ui.add_enabled(enabled, button);
-                            if enabled {
-                                crate::app::take_focus(ui, &button, std::mem::take(&mut self.pad));
-                            }
-                            if button.clicked() {
-                                action = Some(LauncherAction::StartGame(game));
-                            }
-                            let color = match status {
-                                EntryStatus::Ready => ui.visuals().text_color(),
-                                EntryStatus::NotImplemented => ui.visuals().weak_text_color(),
-                                _ => ui.visuals().warn_fg_color,
-                            };
-                            ui.colored_label(color, status.describe());
-                        });
-                    }
-                });
-                ui.add_space(8.0);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.strong("Game folder");
-                    match &self.install {
-                        Some((install, source)) => {
-                            ui.label(format!("{} ({})", install.root.display(), source.label()));
-                            for (id, status) in &install.archives {
-                                let text = match status {
-                                    ArchiveStatus::Ok { size } => {
-                                        format!(
-                                            "{}: ok, {:.1} GiB",
-                                            archive_file_name(*id),
-                                            *size as f64 / 1073741824.0
-                                        )
-                                    }
-                                    ArchiveStatus::Missing => format!("{}: missing", archive_file_name(*id)),
-                                    ArchiveStatus::Invalid(why) => {
-                                        format!("{}: invalid ({why})", archive_file_name(*id))
-                                    }
-                                };
-                                ui.label(egui::RichText::new(text).monospace().small());
-                            }
-                        }
-                        None => {
-                            ui.colored_label(
-                                ui.visuals().warn_fg_color,
-                                "No install found. Enter the folder that contains data/FFX_Data.vbf.",
-                            );
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        let edit = egui::TextEdit::singleline(&mut self.manual_path)
-                            .hint_text("path to FINAL FANTASY FFX&FFX-2 HD Remaster")
-                            .desired_width(width - 190.0);
-                        let response = ui.add(edit);
-                        let submitted =
-                            response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button("Use folder").clicked() || submitted {
-                            action = Some(LauncherAction::UseFolder(PathBuf::from(self.manual_path.trim())));
-                        }
-                        if ui.button("Rescan").clicked() {
-                            action = Some(LauncherAction::Rescan);
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.strong("Tools");
-                    ui.horizontal(|ui| {
-                        if ui.button("Timing test scene").clicked() {
-                            action = Some(LauncherAction::OpenTestScene);
-                        }
-                        let has_data = self.current().is_some_and(Install::is_usable);
-                        if ui
-                            .add_enabled(has_data, egui::Button::new("Asset viewer"))
-                            .on_disabled_hover_text("Needs the game data")
-                            .clicked()
-                        {
-                            action = Some(LauncherAction::OpenViewer);
-                        }
-                        if ui.button("Settings").clicked() {
-                            action = Some(LauncherAction::OpenSettings);
-                        }
-                        if ui.button("Quit").clicked() {
-                            action = Some(LauncherAction::Quit);
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new("F3: debug panel   F11 / Alt+Enter: fullscreen   Esc: back")
-                        .small()
-                        .weak(),
+    pub fn set_picture(&mut self, picture: egui::TextureId) {
+        self.picture = Some(picture);
+    }
+
+    /// A binding is being taken: keys and pad buttons are its own.
+    pub fn takes_keys(&self) -> bool {
+        self.settings_open && self.panel.takes_keys()
+    }
+
+    /// Whether Escape (or the pad's cancel) closed something.
+    pub fn escape(&mut self) -> bool {
+        self.takes_keys() || std::mem::take(&mut self.settings_open)
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, mut shown: Shown<'_>) -> Option<LauncherAction> {
+        style(ui);
+        let all = ui.max_rect();
+        ui.painter().rect_filled(all, 0.0, colours::PANEL);
+        let open =
+            ui.ctx().animate_bool_with_time(egui::Id::new("launcher-settings"), self.settings_open, 0.18);
+        let mut action = None;
+        if all.width() / all.height() >= WIDE_FROM {
+            let left =
+                Rect::from_min_max(all.min, pos2(all.min.x + 350.0_f32.min(all.width() * 0.42), all.max.y));
+            let right = Rect::from_min_max(pos2(left.max.x, all.min.y), all.max);
+            self.draw_picture(ui, right, PICTURE_PART);
+            shade_edge(ui, left);
+            within(ui, left.shrink2(vec2(24.0, 18.0)), "games", |ui| self.games(ui, &mut action));
+            if open > 0.0 {
+                let whole = right.shrink(18.0);
+                let at = whole.translate(vec2((1.0 - open) * (whole.width() + 40.0), 0.0));
+                ui.painter().with_clip_rect(right).rect_filled(
+                    right,
+                    0.0,
+                    Color32::from_black_alpha((open * 90.0) as u8),
                 );
-            });
-        });
+                sheet(ui, at);
+                let inside = at.shrink2(vec2(18.0, 12.0));
+                within(ui, inside, "settings", |ui| {
+                    ui.set_clip_rect(right.intersect(at));
+                    self.settings(ui, &mut shown, &mut action);
+                });
+            }
+        } else {
+            let strip = Rect::from_min_size(
+                all.min,
+                vec2(all.width(), (all.width() * 0.372).min(all.height() * 0.34)),
+            );
+            self.draw_picture(ui, strip, PICTURE_STRIP);
+            let body = Rect::from_min_max(pos2(all.min.x, strip.max.y), all.max).shrink2(vec2(20.0, 10.0));
+            if self.settings_open {
+                within(ui, body, "settings", |ui| self.settings(ui, &mut shown, &mut action));
+            } else {
+                within(ui, body, "games", |ui| self.games(ui, &mut action));
+            }
+        }
+        self.pad = false;
         action
     }
+
+    /// The part of the picture that fills `to`, cut at the sides or above and below, never stretched.
+    fn draw_picture(&self, ui: &egui::Ui, to: Rect, part: Rect) {
+        let Some(id) = self.picture else { return };
+        let (w, h) = (part.width(), part.height());
+        let k = (w / to.width()).min(h / to.height());
+        let cut = vec2(to.width() * k, to.height() * k);
+        let min = part.min + vec2((w - cut.x) * 0.5, (h - cut.y) * 0.4);
+        let uv = |p: egui::Pos2| pos2(p.x / PICTURE_SIZE[0], p.y / PICTURE_SIZE[1]);
+        ui.painter().image(id, to, Rect::from_min_max(uv(min), uv(min + cut)), Color32::WHITE);
+    }
+
+    /// The games, one under the other, and what is under them.
+    fn games(&mut self, ui: &mut egui::Ui, action: &mut Option<LauncherAction>) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(6.0);
+            ui.label(RichText::new("AERUGO").size(30.0).extra_letter_spacing(6.0).strong());
+            ui.label(RichText::new("A source port of Final Fantasy X | X-2").size(13.0).color(colours::WEAK));
+            ui.add_space(8.0);
+        });
+        ornament(ui);
+        ui.add_space(12.0);
+        egui::Panel::bottom("launcher-foot")
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { bottom: 4, ..Default::default() }))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ornament(ui);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let text = if self.settings_open { "Close settings" } else { "Settings" };
+                    if ui.add(egui::Button::new(RichText::new(text).size(16.0))).clicked() {
+                        self.settings_open = !self.settings_open;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new(RichText::new("Quit").size(16.0))).clicked() {
+                            *action = Some(LauncherAction::Quit);
+                        }
+                    });
+                });
+            });
+        if let Some(notice) = &self.notice {
+            ui.add(egui::Label::new(RichText::new(notice).size(13.0).color(colours::ORANGE)).wrap());
+            ui.add_space(6.0);
+        }
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            for game in GameId::ALL {
+                let status = entry_status(self.current(), game);
+                let ready = status == EntryStatus::Ready;
+                let r = game_button(ui, game, &status);
+                if ready {
+                    crate::app::take_focus(ui, &r, std::mem::take(&mut self.pad) && !self.settings_open);
+                }
+                if r.clicked() {
+                    *action = Some(LauncherAction::StartGame(game));
+                }
+                ui.add_space(4.0);
+            }
+        });
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui, shown: &mut Shown<'_>, action: &mut Option<LauncherAction>) {
+        let pad = std::mem::take(&mut self.pad) && self.settings_open;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui.add(egui::Button::new(RichText::new("×").size(18.0)).frame(false)).clicked() {
+                    self.settings_open = false;
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    ui.vertical(|ui| self.panel.tabs(ui, &Tab::ALL, pad));
+                });
+            });
+            ui.add_space(2.0);
+        });
+        match self.panel.tab {
+            Tab::Options(section) => self.panel.options(ui, section, shown.settings, shown.facts),
+            Tab::Controls => self.panel.bindings(ui, shown.settings, &self.names, shown.held),
+            Tab::Launcher => {
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    self.own_page(ui, shown, action);
+                });
+            }
+        }
+    }
+
+    /// The launcher's own page: the game's folder, its text size, the graphics card, the tools.
+    fn own_page(&mut self, ui: &mut egui::Ui, shown: &mut Shown<'_>, action: &mut Option<LauncherAction>) {
+        let weak = |t: String| RichText::new(t).size(13.0).color(colours::WEAK);
+        ui.label(RichText::new("Game folder").size(16.0).strong());
+        match &self.install {
+            Some((install, source)) => {
+                ui.add(
+                    egui::Label::new(weak(format!("{} ({})", install.root.display(), source.label()))).wrap(),
+                );
+                let archives: Vec<String> =
+                    install.archives.iter().map(|(id, s)| archive_text(*id, s)).collect();
+                ui.add(egui::Label::new(weak(archives.join("   "))).wrap());
+            }
+            None => {
+                let text = "No install found. Enter the folder that contains data/FFX_Data.vbf.";
+                ui.colored_label(colours::ORANGE, text);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            let width = (ui.available_width() - 180.0).max(160.0);
+            let edit = egui::TextEdit::singleline(&mut self.manual_path)
+                .hint_text("path to FINAL FANTASY FFX&FFX-2 HD Remaster")
+                .desired_width(width);
+            let response = ui.add(edit);
+            let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button("Use folder").clicked() || submitted {
+                *action = Some(LauncherAction::UseFolder(PathBuf::from(self.manual_path.trim())));
+            }
+            if ui.button("Search").on_hover_text("Look through the Steam libraries again").clicked() {
+                *action = Some(LauncherAction::Rescan);
+            }
+        });
+        ui.add_space(10.0);
+        ui.label(RichText::new("This window").size(16.0).strong());
+        crate::settings_ui::row(ui, 0, "Text size", true, |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(40.0);
+            // (Taken when the slider is let go: it would run from under the pointer.)
+            let id = ui.id().with("text-size");
+            let mut size = ui.data(|d| d.get_temp(id)).unwrap_or(shown.settings.ui.scale);
+            let slider = egui::Slider::new(&mut size, 0.7..=1.6).step_by(0.05).fixed_decimals(2);
+            let r = ui.add(slider);
+            if r.dragged() {
+                ui.data_mut(|d| d.insert_temp(id, size));
+            } else {
+                ui.data_mut(|d| d.remove::<f32>(id));
+                shown.settings.ui.scale = size;
+            }
+        });
+        ui.add_space(10.0);
+        ui.label(RichText::new("Graphics card").size(16.0).strong());
+        advanced(ui, shown.settings, shown.device);
+        ui.add_space(10.0);
+        ui.label(RichText::new("Tools").size(16.0).strong());
+        ui.horizontal_wrapped(|ui| {
+            let has_data = self.current().is_some_and(Install::is_usable);
+            let viewer = ui.add_enabled(has_data, egui::Button::new("Asset viewer"));
+            if viewer.on_disabled_hover_text("Needs the game data").clicked() {
+                *action = Some(LauncherAction::OpenViewer);
+            }
+            if ui.button("Timing test scene").clicked() {
+                *action = Some(LauncherAction::OpenTestScene);
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(weak(format!("Settings and saves: {}", aerugo_platform::user_dir().display())));
+        ui.label(weak(
+            "In the game: Esc for the menu, F11 or Alt+Enter for full screen, F3 for frame times.".into(),
+        ));
+    }
+}
+
+/// The graphics card to use and Vulkan's checks (from the next start).
+pub fn advanced(ui: &mut egui::Ui, settings: &mut Settings, device: &str) {
+    crate::settings_ui::row(ui, 0, "Preferred card (from the next start)", true, |ui| {
+        let width = ui.available_width();
+        ui.add(egui::TextEdit::singleline(&mut settings.graphics.gpu).hint_text(device).desired_width(width));
+    });
+    crate::settings_ui::row(ui, 1, "Vulkan validation layer (from the next start)", true, |ui| {
+        ui.checkbox(&mut settings.graphics.validation, "");
+    });
+}
+
+fn archive_text(id: ArchiveId, status: &ArchiveStatus) -> String {
+    let name = archive_file_name(id);
+    match status {
+        ArchiveStatus::Ok { size } if *size < 1 << 30 => format!("{name}: {} MiB", size >> 20),
+        ArchiveStatus::Ok { size } => format!("{name}: {:.1} GiB", *size as f64 / 1_073_741_824.0),
+        ArchiveStatus::Missing => format!("{name}: missing"),
+        ArchiveStatus::Invalid(why) => format!("{name}: invalid ({why})"),
+    }
+}
+
+/// A part of the window with a layout of its own.
+fn within(ui: &mut egui::Ui, rect: Rect, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let builder = egui::UiBuilder::new().id_salt(name).max_rect(rect);
+    let mut child = ui.new_child(builder.layout(egui::Layout::top_down(egui::Align::Min)));
+    child.set_clip_rect(rect.expand(4.0).intersect(ui.clip_rect()));
+    add(&mut child);
+}
+
+/// A rule with a small ornament in its middle, as the original's panel has.
+fn ornament(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
+    let (p, c) = (ui.painter(), rect.center());
+    let line = Stroke::new(1.0, colours::LINE);
+    p.hline(rect.left()..=c.x - 12.0, c.y, line);
+    p.hline(c.x + 12.0..=rect.right(), c.y, line);
+    for (dx, r) in [(-7.0, 2.0), (0.0, 3.5), (7.0, 2.0)] {
+        let d = |x: f32, y: f32| pos2(c.x + dx + x * r, c.y + y * r);
+        let corners = vec![d(0.0, -1.0), d(1.0, 0.0), d(0.0, 1.0), d(-1.0, 0.0)];
+        p.add(egui::Shape::convex_polygon(corners, colours::LINE, Stroke::NONE));
+    }
+}
+
+/// Four corners' colours over a rectangle.
+fn shaded(ui: &egui::Ui, rect: Rect, [tl, tr, br, bl]: [Color32; 4]) {
+    let mut m = egui::Mesh::default();
+    for (p, c) in
+        [(rect.left_top(), tl), (rect.right_top(), tr), (rect.right_bottom(), br), (rect.left_bottom(), bl)]
+    {
+        m.colored_vertex(p, c);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    ui.painter().add(m);
+}
+
+/// The games' panel: dark, a little lighter in its middle, its shadow on the picture.
+fn shade_edge(ui: &egui::Ui, panel: Rect) {
+    let (edge, middle) = (Color32::from_rgb(20, 21, 24), Color32::from_rgb(32, 34, 39));
+    let c = panel.center().x;
+    let (l, r) = (Rect { max: pos2(c, panel.max.y), ..panel }, Rect { min: pos2(c, panel.min.y), ..panel });
+    shaded(ui, l, [edge, middle, middle, edge]);
+    shaded(ui, r, [middle, edge, edge, middle]);
+    let shadow = Rect::from_min_max(panel.right_top(), pos2(panel.max.x + 14.0, panel.max.y));
+    let (dark, none) = (Color32::from_black_alpha(150), Color32::TRANSPARENT);
+    shaded(ui, shadow, [dark, none, none, dark]);
+    ui.painter().vline(panel.max.x, panel.y_range(), Stroke::new(1.0, colours::LINE));
+}
+
+/// The settings' ground.
+fn sheet(ui: &egui::Ui, rect: Rect) {
+    let fill = Color32::from_rgba_unmultiplied(16, 18, 23, 240);
+    ui.painter().rect(rect, 4.0, fill, Stroke::new(1.0, colours::LINE), egui::StrokeKind::Inside);
+}
+
+/// A game's button in the original's manner: black glass with a light rim, lit blue from its edges, orange under the
+/// pointer.
+fn game_button(ui: &mut egui::Ui, game: GameId, status: &EntryStatus) -> egui::Response {
+    let ready = *status == EntryStatus::Ready;
+    let size = vec2(ui.available_width(), 58.0);
+    let sense = if ready { Sense::click() } else { Sense::hover() };
+    let (rect, r) = ui.allocate_exact_size(size, sense);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ready, game.title()));
+    let lit = ready && (r.hovered() || r.has_focus());
+    let glow = match (ready, lit) {
+        (false, _) => Color32::from_rgb(34, 36, 40),
+        (_, false) => Color32::from_rgb(26, 52, 122),
+        (_, true) => Color32::from_rgb(142, 78, 14),
+    };
+    let dark = Color32::from_rgb(9, 10, 12);
+    let (top, bottom) = rect.split_top_bottom_at_fraction(0.5);
+    shaded(ui, top, [glow, glow, dark, dark]);
+    shaded(ui, bottom, [dark, dark, glow, glow]);
+    let rim = if lit {
+        colours::ORANGE
+    } else if ready {
+        Color32::from_gray(170)
+    } else {
+        colours::LINE
+    };
+    ui.painter().rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(if lit { 1.5 } else { 1.0 }, rim),
+        egui::StrokeKind::Inside,
+    );
+    let (name, part) = match game {
+        GameId::Ffx => ("FINAL FANTASY X", None),
+        GameId::FfxEternalCalm => ("FINAL FANTASY X", Some("ETERNAL CALM")),
+        GameId::Ffx2 => ("FINAL FANTASY X-2", None),
+        GameId::Ffx2LastMission => ("FINAL FANTASY X-2", Some("LAST MISSION")),
+        GameId::CreditsBonusAudio => ("CREDITS & BONUS AUDIO", None),
+    };
+    let note = match status {
+        EntryStatus::Ready => None,
+        EntryStatus::NotImplemented => Some("not playable yet".to_owned()),
+        other => Some(other.describe()),
+    };
+    let mut lines: Vec<(String, f32, Color32)> = Vec::new();
+    let colour = if ready { colours::TEXT } else { Color32::from_gray(120) };
+    lines.push((name.to_owned(), if part.is_some() { 17.0 } else { 20.0 }, colour));
+    lines.extend(part.map(|p| (p.to_owned(), 14.0, colour)));
+    lines.extend(note.map(|n| (n, 12.0, colours::WEAK)));
+    let height: f32 = lines.iter().map(|l| l.1 * 1.12).sum();
+    let mut y = rect.center().y - height / 2.0;
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    for (text, size, colour) in lines {
+        let at = pos2(rect.center().x, y + size * 0.56);
+        painter.text(at, Align2::CENTER_CENTER, text, FontId::proportional(size), colour);
+        y += size * 1.12;
+    }
+    if ready { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r }
 }
 
 #[cfg(test)]
@@ -303,6 +641,31 @@ mod tests {
         );
         assert_eq!(entry_status(None, GameId::Ffx), EntryStatus::NoInstall);
         assert!(EntryStatus::MissingData(vec![ArchiveId::Ffx2]).describe().contains(".vbf"));
+    }
+
+    /// The window fits its display, and what is in it fits the window, whatever their shapes.
+    #[test]
+    fn the_launcher_fits_the_display() {
+        for (w, h) in [
+            (1280, 800),
+            (1366, 768),
+            (1920, 1080),
+            (2560, 1440),
+            (3440, 1440),
+            (3840, 2160),
+            (5120, 1440),
+            (1080, 1920),
+        ] {
+            let (a, b) = window_size((w, h));
+            assert!(a <= w * 9 / 10 && b <= h * 9 / 10, "{a}x{b} on {w}x{h}");
+            assert!(a * b * 100 >= w * h * 15, "{a}x{b} on {w}x{h} is small");
+            let k = scale_for(a, b);
+            let laid = (a as f32 / k, b as f32 / k);
+            let base = if a > b { WIDE } else { TALL };
+            assert!(laid.0 >= base.x - 1.0 && laid.1 >= base.y - 1.0, "{laid:?}");
+        }
+        assert!((scale_for(1120, 630) - 1.0).abs() < 1e-3);
+        assert!((scale_for(2240, 1260) - 2.0).abs() < 1e-3);
     }
 
     #[test]

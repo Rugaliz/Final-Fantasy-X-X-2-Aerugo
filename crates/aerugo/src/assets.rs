@@ -213,6 +213,13 @@ pub fn read_model_info(vfs: &Vfs, path: &str) -> Result<ModelInfo, String> {
     })
 }
 
+/// A texture of the archive as a picture that egui draws.
+pub fn load_picture(vfs: &Vfs, renderer: &mut Renderer, path: &str) -> Result<TextureHandle, String> {
+    let (data, t) = read_texture(vfs, path)?;
+    let desc = texture_desc(&t, data.bytes()).ok_or("unsupported format")?;
+    renderer.create_interface_texture(&desc).map_err(|e| format!("{e:#}"))
+}
+
 pub fn load_texture(vfs: &Vfs, renderer: &mut Renderer, path: &str) -> Result<TextureHandle, String> {
     let (data, t) = read_texture(vfs, path)?;
     upload_texture(renderer, path, &data, &t)

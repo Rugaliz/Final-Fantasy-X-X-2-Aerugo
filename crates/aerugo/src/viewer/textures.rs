@@ -56,7 +56,7 @@ impl TextureBrowser {
             let texture = texture.map_err(|e| e.to_string())?;
             let desc = crate::assets::texture_desc(&texture, cluster.texture_data())
                 .ok_or_else(|| format!("format {} is not supported yet", texture.format_name))?;
-            let handle = renderer.create_texture(&desc).map_err(|e| format!("{e:#}"))?;
+            let handle = renderer.create_interface_texture(&desc).map_err(|e| format!("{e:#}"))?;
             Ok((texture, handle))
         })();
         self.shown = Some(Shown { path, info });

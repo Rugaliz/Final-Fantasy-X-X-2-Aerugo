@@ -84,22 +84,26 @@ impl Image {
     /// The image's path in the game data; `lang` is the menu language folder suffix (e.g. `us`).
     pub fn path(&self, lang: &str) -> String {
         let root = "ffx_data/gamedata/ps3data";
+        // (Japanese's pictures are in the folder without a language's name.)
+        let own = if lang == "jp" { "menu".to_owned() } else { format!("menu_{lang}") };
         match self {
-            Image::Meswin => format!("{root}/menu_{lang}/d3d11/meswin.dds.phyre"),
-            Image::Battle => format!("{root}/menu_{lang}/d3d11/battle.dds.phyre"),
+            Image::Meswin => format!("{root}/{own}/d3d11/meswin.dds.phyre"),
+            Image::Battle => format!("{root}/{own}/d3d11/battle.dds.phyre"),
             Image::BattleFrame => format!("{root}/menu/d3d11/battle_kuang.dds.phyre"),
             Image::Pattern => format!("{root}/menu/d3d11/texture.dds.phyre"),
-            Image::Icon => format!("{root}/menu_{lang}/d3d11/icon.dds.phyre"),
+            Image::Icon => format!("{root}/{own}/d3d11/icon.dds.phyre"),
             Image::KeyboardIcon => format!("{root}/menu/d3d11/keyboard_icon.dds.phyre"),
             Image::PadIcon => format!("{root}/menu/d3d11/pad_icon.dds.phyre"),
             Image::MenuFrame => format!("{root}/menu/d3d11/menu_new.dds.phyre"),
             Image::MenuGround => format!("{root}/menu/d3d11/ffx_bg.dds.phyre"),
-            Image::Titles => format!("{root}/menu_{lang}/d3d11/strtex.dds.phyre"),
-            Image::WorldMap => format!("{root}/menu_{lang}/d3d11/worldmap.dds.phyre"),
+            Image::Titles => format!("{root}/{own}/d3d11/strtex.dds.phyre"),
+            Image::WorldMap => format!("{root}/{own}/d3d11/worldmap.dds.phyre"),
             Image::Stone => format!("{root}/menu/d3d11/stonetexture.dds.phyre"),
             Image::Font { page, shadow } => {
                 let kind = if *shadow { "shadow" } else { "font" };
-                format!("{root}/menu_{lang}/base_ftc/d3d11/{kind}_0_{page}.dds.phyre")
+                // (c595a0: the western languages all take the English pages.)
+                let own = if matches!(lang, "fr" | "es" | "de" | "it") { "menu_us" } else { &own };
+                format!("{root}/{own}/base_ftc/d3d11/{kind}_0_{page}.dds.phyre")
             }
             Image::Ffx2Font { page, shadow } => {
                 let kind = if *shadow { "shadow" } else { "font" };
@@ -152,6 +156,37 @@ const FLASH_RUN_LIMIT: usize = 0x3fff;
 /// Textures one glyph group holds, and quads per texture.
 const GROUP_TEXTURES: usize = 6;
 const GROUP_QUADS: usize = 12;
+
+/// What a rectangle (x0, y0, x1, y1) leaves of a convex shape: its corners in order.
+fn clipped(shape: &[Corner], [x0, y0, x1, y1]: [f32; 4]) -> Vec<Corner> {
+    // How far inside of each edge a corner is.
+    let edges: [&dyn Fn(&Corner) -> f32; 4] = [&|c| c.x - x0, &|c| x1 - c.x, &|c| c.y - y0, &|c| y1 - c.y];
+    let mut left = shape.to_vec();
+    for inside in edges {
+        let mut kept = Vec::with_capacity(left.len() + 1);
+        for (k, a) in left.iter().enumerate() {
+            let b = &left[(k + 1) % left.len()];
+            let (da, db) = (inside(a), inside(b));
+            if da >= 0.0 {
+                kept.push(*a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                let t = da / (da - db);
+                let mix = |p: f32, q: f32| p + (q - p) * t;
+                let colour = |k: usize| mix(f32::from(a.rgba[k]), f32::from(b.rgba[k])).round() as u8;
+                kept.push(Corner {
+                    x: mix(a.x, b.x),
+                    y: mix(a.y, b.y),
+                    u: mix(a.u, b.u),
+                    v: mix(a.v, b.v),
+                    rgba: [colour(0), colour(1), colour(2), colour(3)],
+                });
+            }
+        }
+        left = kept;
+    }
+    left
+}
 
 /// An open glyph group: its draws (indices into the list) and each draw's kind (0 shadow pass, 1 font pass).
 #[derive(Debug, Default, Clone)]
@@ -462,6 +497,25 @@ impl Canvas {
         self.scissor = Some([x0, y0, x1, y1]);
     }
 
+    /// The clip of everything after this narrowed to the rectangle between two corners: what it was, for
+    /// [`Canvas::set_clip`] to put back.
+    pub fn narrow_clip(&mut self, [x0, y0, x1, y1]: [f32; 4]) -> Option<[f32; 4]> {
+        let before = self.scissor;
+        self.scissor = Some(match before {
+            Some(b) => {
+                let (x0, y0) = (x0.max(b[0]), y0.max(b[1]));
+                [x0, y0, x1.min(b[2]).max(x0), y1.min(b[3]).max(y0)]
+            }
+            None => [x0, y0, x1, y1],
+        });
+        self.font_scissor = false;
+        before
+    }
+
+    pub fn set_clip(&mut self, clip: Option<[f32; 4]>) {
+        self.scissor = clip;
+    }
+
     /// OpenFontScissor (8e8940): the scissor by its corners, with glyphs clipped by their drawn width (a glyph is
     /// (width × the screen's y scale / its x scale) wide on the screen: BeginScissor_XYUV's [18716d4] path).
     pub fn set_font_scissor(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
@@ -475,8 +529,6 @@ impl Canvas {
         self.corners_up_to(corners, image, RUN_LIMIT, None);
     }
 
-    /// A piece of a Flash screen's picture (Iggy draws it, not the game's mesh batches): a draw takes as many as
-    /// its 16-bit indices reach.
     /// Pixels a draw of this frame samples ([`Image::Pixels`]).
     pub fn add_pixels(&mut self, key: &str, px: std::sync::Arc<aerugo_formats::swf::Pixels>) {
         if !self.pixels.iter().any(|(k, _)| k == key) {
@@ -490,8 +542,24 @@ impl Canvas {
         self.corners_up_to(corners, image, RUN_LIMIT, Some(screen_corner));
     }
 
+    /// A piece of a Flash screen's picture (Iggy draws it, not the game's mesh batches): a draw takes as many as
+    /// its 16-bit indices reach. What the movie's masks leave of it.
     pub fn flash_piece(&mut self, corners: [Corner; 4], image: Option<Image>) {
-        self.corners_up_to(corners, image, FLASH_RUN_LIMIT, None);
+        let inside = |[x0, y0, x1, y1]: [f32; 4]| {
+            corners.iter().all(|c| c.x >= x0 && c.x <= x1 && c.y >= y0 && c.y <= y1)
+        };
+        let Some(clip) = self.scissor.filter(|&s| !inside(s)) else {
+            self.corners_up_to(corners, image, FLASH_RUN_LIMIT, None);
+            return;
+        };
+        let [a, b, c, d] = corners;
+        for triangle in [[a, b, d], [d, b, c]] {
+            let left = clipped(&triangle, clip);
+            for k in 2..left.len() {
+                let piece = [left[0], left[k - 1], left[k], left[k]];
+                self.corners_up_to(piece, image.clone(), FLASH_RUN_LIMIT, None);
+            }
+        }
     }
 
     fn corners_up_to(
@@ -815,6 +883,39 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    /// A slanted piece past the clip's edge: cut there, its picture's points with it, its area what is left.
+    #[test]
+    fn a_flash_piece_is_cut_at_its_mask() {
+        let at = |x: f32, y: f32, u: f32, v: f32| Corner { x, y, u, v, rgba: [0x80; 4] };
+        let whole = [
+            at(0.0, 10.0, 0.0, 1.0),
+            at(10.0, 10.0, 1.0, 1.0),
+            at(10.0, 0.0, 1.0, 0.0),
+            at(0.0, 0.0, 0.0, 0.0),
+        ];
+        let mut c = Canvas::new();
+        c.narrow_clip([2.0, -5.0, 50.0, 4.0]);
+        c.flash_piece(whole, None);
+        let mut area = 0.0;
+        for q in c.draws.iter().flat_map(|d| &d.quads) {
+            for [a, b, c] in [[q[0], q[1], q[3]], [q[3], q[1], q[2]]] {
+                let (ab, ac) =
+                    ([b.pos[0] - a.pos[0], b.pos[1] - a.pos[1]], [c.pos[0] - a.pos[0], c.pos[1] - a.pos[1]]);
+                area += (ab[0] * ac[1] - ab[1] * ac[0]).abs() / 2.0;
+            }
+            for v in q {
+                let x = (v.pos[0] + HD_W / 2.0) / SCALE_X;
+                assert!(x >= 2.0 - 1e-3 && (v.uv[0] - x / 10.0).abs() < 1e-3, "{v:?}");
+            }
+        }
+        assert!((area / (SCALE_X * SCALE_Y) - 8.0 * 4.0).abs() < 0.01, "{area}");
+        // Wholly outside: nothing.
+        let mut c = Canvas::new();
+        c.narrow_clip([20.0, 0.0, 50.0, 40.0]);
+        c.flash_piece(whole, None);
+        assert!(c.draws.is_empty());
     }
 
     #[test]

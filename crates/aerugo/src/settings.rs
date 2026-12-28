@@ -16,6 +16,7 @@ pub struct Settings {
     pub audio: AudioSettings,
     pub game: GameSettings,
     pub gamepad: GamepadSettings,
+    pub launcher: LauncherSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +25,14 @@ pub struct WindowSettings {
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
+}
+
+/// The launcher's own window (0: a size that suits the display).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherSettings {
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,7 +86,7 @@ pub struct GraphicsSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
-    /// Zoom applied on top of the display scale.
+    /// The launcher's and the tools' text size, over the one that suits the window.
     pub scale: f32,
     /// The asset viewer tab shown last.
     pub viewer_tab: String,
@@ -227,15 +236,6 @@ pub enum Preset {
 
 impl Preset {
     pub const ALL: [Preset; 4] = [Preset::Low, Preset::Medium, Preset::High, Preset::Best];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Preset::Low => "Low",
-            Preset::Medium => "Medium",
-            Preset::High => "High (the remaster's)",
-            Preset::Best => "Best",
-        }
-    }
 }
 
 impl GraphicsSettings {
@@ -332,81 +332,15 @@ impl Settings {
         }
     }
 
-    /// The settings as the remaster's settings object's words, for its Esc menu
-    /// ([`aerugo_sim::escmenu::setting`]).
-    pub fn esc_words(&self) -> Vec<i32> {
-        use aerugo_sim::escmenu::setting as w;
-        let (a, g) = (&self.audio, &self.graphics);
-        let mut words = vec![0; w::COUNT];
-        words[w::RESOLUTION] = ((self.window.width as i32) << 16) | (self.window.height as i32 & 0xffff);
-        words[w::SCREEN_MODE] = if self.window.fullscreen { 2 } else { 0 };
-        words[w::MUTE] = i32::from(a.mute);
-        words[w::MASTER] = a.master as i32;
-        words[w::VOICE] = a.voice as i32;
-        words[w::MUSIC] = a.music as i32;
-        words[w::SFX] = a.sfx as i32;
-        words[w::BRIGHTNESS] = g.brightness as i32;
-        words[w::VSYNC] = i32::from(g.present_mode.starts_with("fifo"));
-        words[w::ANISOTROPY] = g.anisotropy.min(4) as i32;
-        words[w::SHADOW] = g.shadow as i32;
-        words[w::TEXTURE_QUALITY] = g.texture_quality as i32;
-        words[w::MSAA] = if g.msaa > 1 { g.msaa as i32 } else { 0 };
-        words[w::COLOR_CORRECTION] = i32::from(g.color_correction);
-        words[w::POST_AA] = if g.smaa > 0 { g.smaa as i32 + 1 } else { i32::from(g.fxaa) };
-        words[w::UNSHARP] = i32::from(g.sharpen);
-        words[w::HDAO] = g.hdao as i32;
-        for (k, &b) in self.game.key_bindings.iter().take(w::BINDING_SLOTS).enumerate() {
-            words[w::BINDINGS + k] = b;
+    /// A key or pad binding the game's menu changed.
+    pub fn set_binding(&mut self, slot: usize, key: i32) {
+        let b = &mut self.game.key_bindings;
+        if b.len() < aerugo_sim::escmenu::BINDING_SLOTS {
+            b.resize(aerugo_sim::escmenu::BINDING_SLOTS, 0);
         }
-        words
-    }
-
-    /// A word the Esc menu changed, into the settings (what Aerugo cannot do is said).
-    pub fn set_esc_word(&mut self, n: usize, v: i32) {
-        use aerugo_sim::escmenu::setting as w;
-        let u = v.max(0) as u32;
-        let (a, g) = (&mut self.audio, &mut self.graphics);
-        match n {
-            w::RESOLUTION => {
-                self.window.width = (v >> 16) as u32 & 0xffff;
-                self.window.height = v as u32 & 0xffff;
-            }
-            w::SCREEN_MODE => {
-                if v == 1 {
-                    log::error!(
-                        "GAP: exclusive full screen (the Esc menu's screen mode 1) is shown borderless"
-                    );
-                }
-                self.window.fullscreen = v != 0;
-            }
-            w::MASTER => a.master = u.min(100),
-            w::VOICE => a.voice = u.min(100),
-            w::MUSIC => a.music = u.min(100),
-            w::SFX => a.sfx = u.min(100),
-            w::BRIGHTNESS => g.brightness = u.min(100),
-            w::VSYNC => g.present_mode = if v != 0 { "fifo" } else { "immediate" }.into(),
-            // (More than the menu's highest stays while the menu keeps its highest.)
-            w::ANISOTROPY if u >= 4 => g.anisotropy = g.anisotropy.max(4),
-            w::ANISOTROPY => g.anisotropy = u,
-            w::SHADOW => g.shadow = u.min(3),
-            w::TEXTURE_QUALITY => g.texture_quality = u.min(2),
-            w::MSAA => g.msaa = u.max(1),
-            // (Kept only, as in the remaster.)
-            w::COLOR_CORRECTION => g.color_correction = v != 0,
-            w::POST_AA => {
-                g.fxaa = v == 1;
-                g.smaa = if v >= 2 { (u - 1).min(4) } else { 0 };
-            }
-            w::UNSHARP => g.sharpen = v != 0,
-            w::HDAO => g.hdao = u.min(3),
-            n if (w::BINDINGS..w::COUNT).contains(&n) => {
-                let b = &mut self.game.key_bindings;
-                if b.len() < w::BINDING_SLOTS {
-                    b.resize(w::BINDING_SLOTS, 0);
-                }
-                b[n - w::BINDINGS] = v;
-            }
-            other => log::error!("GAP: the Esc menu's settings word {other} has no setting here"),
+        match b.get_mut(slot) {
+            Some(b) => *b = key,
+            None => log::error!("GAP: the Esc menu's binding slot {slot} is none of the settings'"),
         }
     }
 
@@ -461,47 +395,23 @@ mod tests {
         assert!(!s.gamepad.swap_confirm);
     }
 
-    #[test]
-    fn the_esc_menu_words_go_back_to_the_same_settings() {
-        let mut s = Settings::default();
-        s.graphics.msaa = 4;
-        s.graphics.smaa = 0;
-        s.graphics.fxaa = true;
-        s.graphics.texture_quality = 2;
-        s.graphics.color_correction = false;
-        s.graphics.anisotropy = 3;
-        s.window.fullscreen = true;
-        let words = s.esc_words();
-        let mut back = Settings::default();
-        for (n, &v) in words.iter().enumerate().skip(1) {
-            if n != aerugo_sim::escmenu::setting::MUTE && n < 19 && !(3..5).contains(&n) {
-                back.set_esc_word(n, v);
-            }
-        }
-        assert_eq!(back.graphics, s.graphics);
-        assert_eq!(back.window, s.window);
-        assert_eq!(back.audio, s.audio);
-        // Filtering past the menu's highest is kept by it.
-        s.graphics.anisotropy = 16;
-        let w = aerugo_sim::escmenu::setting::ANISOTROPY;
-        assert_eq!(s.esc_words()[w], 4);
-        s.set_esc_word(w, 4);
-        assert_eq!(s.graphics.anisotropy, 16);
-        s.set_esc_word(w, 2);
-        assert_eq!(s.graphics.anisotropy, 2);
-    }
-
-    /// The remaster's presets as its settings words 11 to 18 (b7cbb8), through the Esc menu's words.
+    /// The remaster's presets (b7cbb8: its settings words 11 to 18 — filtering, shadows, texture quality, MSAA, colour
+    /// correction, the post filter, the unsharp mask, HDAO).
     #[test]
     fn presets_are_the_remasters() {
         let rows = [
-            (Preset::Low, [0, 0, 2, 0, 1, 0, 0, 0]),
+            (Preset::Low, [0, 0, 2, 1, 1, 0, 0, 0]),
             (Preset::Medium, [2, 3, 1, 2, 1, 1, 1, 1]),
             (Preset::High, [4, 1, 0, 8, 1, 5, 1, 3]),
         ];
         for (p, words) in rows {
-            let s = Settings { graphics: GraphicsSettings::default().with_preset(p), ..Settings::default() };
-            assert_eq!(s.esc_words()[11..=18], words, "{p:?}");
+            let g = GraphicsSettings::default().with_preset(p);
+            let filter = if g.smaa > 0 { g.smaa + 1 } else { u32::from(g.fxaa) };
+            let correction = u32::from(g.color_correction);
+            let sharpen = u32::from(g.sharpen);
+            let own =
+                [g.anisotropy, g.shadow, g.texture_quality, g.msaa, correction, filter, sharpen, g.hdao];
+            assert_eq!(own, words, "{p:?}");
         }
     }
 

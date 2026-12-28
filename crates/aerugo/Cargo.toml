@@ -33,11 +33,11 @@ clap.workspace = true
 env_logger.workspace = true
 glam.workspace = true
 log.workspace = true
+png.workspace = true
 serde.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-png.workspace = true
 
 [lints]
 workspace = true

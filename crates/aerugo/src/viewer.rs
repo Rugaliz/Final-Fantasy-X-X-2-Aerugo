@@ -176,14 +176,22 @@ impl Viewer {
         v
     }
 
-    /// The settings words the Esc menu starts from (its volumes: [`aerugo_sim::escmenu::setting`]), and the ones
-    /// it changed since.
-    pub fn set_esc_settings(&mut self, words: Vec<i32>, modes: Vec<(u32, u32)>) {
-        self.field.esc_settings = words;
-        self.field.esc_modes = modes;
+    /// The language the game runs in.
+    pub fn language(&self) -> Language {
+        self.field.language()
     }
 
-    pub fn take_setting_changes(&mut self) -> Vec<(usize, i32)> {
+    /// The bindings and settings the Esc menu shows (not while it is up).
+    pub fn set_esc_settings(&mut self, bindings: &[i32], pages: aerugo_sim::escmenu::EscPages) {
+        self.field.set_esc_settings(bindings, pages);
+    }
+
+    pub fn esc_menu_up(&self) -> bool {
+        self.field.esc_menu_up()
+    }
+
+    /// What the Esc menu changed since the last call: settings (the option's number, its value) and bindings (slot, key).
+    pub fn take_setting_changes(&mut self) -> (Vec<(u16, i32)>, Vec<(usize, i32)>) {
         self.field.take_setting_changes()
     }
 

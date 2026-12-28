@@ -10,9 +10,11 @@ mod glide;
 mod keys;
 mod launcher;
 mod music_layer;
+mod options;
 mod phyre;
 mod scene;
 mod settings;
+mod settings_ui;
 mod sfx_layer;
 mod smooth_ramps;
 mod snapshot;
@@ -45,7 +47,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     aerugo_platform::set_portable(cli.portable);
-    let user_dir = aerugo_platform::user_dir(cli.portable);
+    let user_dir = aerugo_platform::user_dir();
     let settings_path = user_dir.join(SETTINGS_FILE);
     let settings = Settings::load(&settings_path);
     log::info!("settings: {}", settings_path.display());

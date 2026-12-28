@@ -6,15 +6,21 @@ use aerugo_formats::ftc::{self, Ftc};
 use crate::msgwin::{Metrics, glyph, step, tint};
 use crate::ui2d::{Canvas, Corner, Image};
 
-/// The menu font of a language (menu/base.ftc of its master folder, or of its new_ one).
+/// The menu font of a language: menu/base.ftc of its master folder, or of its new_ one. Every western language has the
+/// English one: only that is in the archive, and the remaster's table of font pictures (c595a0: eight sizes a language)
+/// gives them all menu_us's.
 pub fn load_font(vfs: &aerugo_vfs::Vfs, lang: aerugo_vfs::Language) -> Option<Ftc> {
-    let code = lang.master_code();
+    let code = if western(lang) { "us" } else { lang.master_code() };
     [
         format!("ffx_ps2/ffx/master/{code}pc/menu/base.ftc"),
         format!("ffx_ps2/ffx/master/new_{code}pc/menu/base.ftc"),
     ]
     .iter()
     .find_map(|p| vfs.read(p).ok().and_then(|d| Ftc::parse(&d).ok()))
+}
+
+fn western(lang: aerugo_vfs::Language) -> bool {
+    crate::field::language_region(lang) == 1
 }
 
 /// The text colours the menus use (indices into the font tints).
@@ -456,6 +462,38 @@ impl MenuFont<'_> {
             self.glyph_at(c, index, [x, y], scale, colour, [0x80; 4], Back::Shadow);
         }
         c.finish();
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    /// Every language has a font, and the pictures its menus are drawn with.
+    #[test]
+    fn every_language_has_its_font_and_pictures() {
+        use aerugo_vfs::Language;
+        let Some(install) = aerugo_vfs::install_from_env() else { return };
+        let mut vfs = aerugo_vfs::Vfs::new();
+        vfs.mount_install(&install).unwrap();
+        // (Simplified Chinese has none of its own in the archive: not a language of this release's menus yet.)
+        for lang in Language::ALL.into_iter().filter(|&l| l != Language::ChineseSimplified) {
+            assert!(super::load_font(&vfs, lang).is_some(), "{lang:?}");
+            let font = |page, shadow| crate::ui2d::Image::Font { page, shadow };
+            use crate::ui2d::Image::*;
+            for image in [
+                font(0, false),
+                font(1, false),
+                font(0, true),
+                font(1, true),
+                Meswin,
+                Battle,
+                Icon,
+                Titles,
+                WorldMap,
+            ] {
+                let path = image.path(lang.code());
+                assert!(vfs.exists(&path), "{lang:?}: {path}");
+            }
+        }
     }
 }
 

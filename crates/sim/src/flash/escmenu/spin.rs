@@ -1,8 +1,8 @@
 //! The Esc menu's spinner rows — components.Spinner and SpinnerWithList with its drop-down (a SpinnerList of
-//! SpinnerListItem rows) — and the video page built on them: addVideoPageItem, checkVideoConfirm, onConfirmKey,
-//! checkMutualMSAAHDAO. Trace: re/spec/escmenu.md ("Video page").
+//! SpinnerListItem rows) — and the video page built on them: addVideoPageItem, checkVideoConfirm, onConfirmKey. Trace:
+//! re/spec/escmenu.md ("Video page"). (checkMutualMSAAHDAO is for Direct3D 10 cards, which Aerugo does not run on.)
 
-use super::{Btn, Call, EscView, focus_button, page, scripts};
+use super::{Btn, Call, EscView, focus_button, live_page, page, scripts};
 use crate::flash::list::{ListBox, Paddings, Parts};
 use crate::flash::{Movie, Node};
 
@@ -23,10 +23,6 @@ const DROP_PADDINGS: Paddings = Paddings {
     scrollbar_y: 0.0,
     scrollbar_height: 10.0,
 };
-/// The video rows checkMutualMSAAHDAO looks at (VideoSettingOptionMSAA / VideoSettingOptionHDAO).
-const VIDEO_MSAA: usize = 7;
-const VIDEO_HDAO: usize = 11;
-
 /// A Spinner or SpinnerWithList row (initData, initValue, the index shown, initDefault; a SpinnerWithList's
 /// drop-down).
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +34,14 @@ pub(super) struct SpinRow {
     pub index: usize,
     pub default: i32,
     pub drop_down: Option<ListBox>,
+}
+
+/// A row of the video page that stands for several others' values (Aerugo's presets): a set of (row, value index) for each
+/// of its values but the last, which means "none of them".
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Presets {
+    pub row: usize,
+    pub sets: Vec<Vec<(usize, usize)>>,
 }
 
 /// A drop-down row's focus as it shows (SpinnerListItem: its highlight).
@@ -75,12 +79,27 @@ impl EscView {
         }
     }
 
-    /// addVideoPageItem(index, class, label, value, data, default): a "spinnerWithBar" (brightness), "spinner" or
-    /// "spinnerWithList" row (Spinner.onLoaded: its label and value, the index of the value in its data;
-    /// SpinnerWithList also its drop-down, made the frame after: at most seven rows shown, one per value, the
+    /// The rows of page `p` gone.
+    pub fn clear_page(&mut self, p: u32) {
+        self.with_list(p, |l, root, _| l.clear(root));
+        self.bars.retain(|b| b.page != p);
+        self.spins.retain(|s| s.page != p);
+        self.presets = self.presets.take().filter(|_| p != page::VIDEO);
+    }
+
+    /// The video page's row of presets.
+    pub fn set_presets(&mut self, presets: Option<Presets>) {
+        self.presets = presets;
+    }
+
+    /// addAudioPageItem / addVideoPageItem(index, class, label, value, data, default): a "spinnerWithBar" (the volumes,
+    /// brightness), "spinner" or "spinnerWithList" row (Spinner.onLoaded: its label and value, the index of the value in
+    /// its data; SpinnerWithList also its drop-down, made the frame after: at most seven rows shown, one per value, the
     /// current one focused and selected).
-    pub fn add_video_page_item(
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_setting_row(
         &mut self,
+        p: u32,
         index: i32,
         class: &str,
         label: &str,
@@ -89,7 +108,7 @@ impl EscView {
         default: i32,
     ) {
         if class == "spinnerWithBar" {
-            self.add_bar_row(page::VIDEO, index, class, label, value, default, "");
+            self.add_bar_row(p, index, class, label, value, default);
             return;
         }
         let m = self.movie();
@@ -112,9 +131,9 @@ impl EscView {
         let same = |i: &usize| data[*i] == value;
         let at = if with_list { (0..data.len()).rev().find(same) } else { (0..data.len()).find(same) };
         let id = index.to_string();
-        self.spins.retain(|s| !(s.page == page::VIDEO && s.id == id));
+        self.spins.retain(|s| !(s.page == p && s.id == id));
         self.spins.push(SpinRow {
-            page: page::VIDEO,
+            page: p,
             id: id.clone(),
             data: data.to_vec(),
             init_value: value.to_owned(),
@@ -122,11 +141,9 @@ impl EscView {
             default,
             drop_down: None,
         });
-        self.with_list(page::VIDEO, |l, root, m| {
-            l.add(root, m, &id, row, super::SPINNER_BUTTON_HEIGHT, false)
-        });
+        self.with_list(p, |l, root, m| l.add(root, m, &id, row, super::SPINNER_BUTTON_HEIGHT, false));
         if with_list {
-            self.make_drop_down(page::VIDEO, &id);
+            self.make_drop_down(p, &id);
         }
     }
 
@@ -240,18 +257,61 @@ impl EscView {
         if n == 0 {
             return;
         }
-        let i = self.spins[k].index;
-        let to = if increase {
-            if i + 1 < n { i + 1 } else { 0 }
-        } else if i > 0 {
-            i - 1
-        } else {
-            n - 1
+        let next = |i: usize| match increase {
+            true if i + 1 < n => i + 1,
+            true => 0,
+            false if i > 0 => i - 1,
+            false => n - 1,
         };
+        let mut to = next(self.spins[k].index);
+        // (The presets' "none of them" is shown, not chosen.)
+        if self.spins[k].page == page::VIDEO
+            && self
+                .presets
+                .as_ref()
+                .is_some_and(|s| s.row.to_string() == self.spins[k].id && to == s.sets.len())
+        {
+            to = next(to);
+        }
         if self.spins[k].drop_down.is_some() {
             self.spin_confirm_select(k, to);
         } else {
             self.spins[k].index = to;
+            self.spin_show(k);
+        }
+        self.spin_changed(k);
+    }
+
+    /// A spinner row was given a new value: told at once on the pages that apply at once; on the video page a preset sets its
+    /// rows, and another row shows which preset the values are.
+    pub(super) fn spin_changed(&mut self, k: usize) {
+        let (p, id, at) = (self.spins[k].page, self.spins[k].id.clone(), self.spins[k].index);
+        if live_page(p) {
+            self.calls.push(Call::Row(p, id.parse().unwrap_or(0), at as i32));
+            return;
+        }
+        let Some(presets) = self.presets.clone() else { return };
+        if presets.row.to_string() == id {
+            for &(row, v) in presets.sets.get(at).into_iter().flatten() {
+                if let Some(k) = self.spin(p, &row.to_string()) {
+                    self.spins[k].index = v;
+                    self.spin_show(k);
+                }
+            }
+        } else {
+            self.show_preset(&presets);
+        }
+    }
+
+    /// The preset the video page's values are, on its row.
+    fn show_preset(&mut self, presets: &Presets) {
+        let is = |v: &EscView, set: &[(usize, usize)]| {
+            set.iter()
+                .all(|&(row, i)| v.spin(page::VIDEO, &row.to_string()).is_some_and(|k| v.spins[k].index == i))
+        };
+        let at = presets.sets.iter().position(|s| is(self, s)).unwrap_or(presets.sets.len());
+        if let Some(k) = self.spin(page::VIDEO, &presets.row.to_string()) {
+            self.spins[k].index = at;
             self.spin_show(k);
         }
     }
@@ -290,17 +350,24 @@ impl EscView {
                 continue;
             }
             let i = s.default as usize;
+            let changed = s.index != i;
             if self.spins[k].drop_down.is_some() {
                 self.spin_confirm_select(k, i);
             } else {
                 self.spins[k].index = i;
                 self.spin_show(k);
             }
+            if changed && live_page(p) {
+                self.spin_changed(k);
+            }
+        }
+        if let Some(presets) = self.presets.clone().filter(|_| p == page::VIDEO) {
+            self.show_preset(&presets);
         }
     }
 
     /// The rows' getValue in the list's order (a spinner its index, a bar its value).
-    pub(super) fn row_values(&self, p: u32) -> Vec<i32> {
+    pub fn row_values(&self, p: u32) -> Vec<i32> {
         let Some(l) = self.list(p) else { return Vec::new() };
         l.rows
             .iter()
@@ -351,39 +418,7 @@ impl EscView {
                 l.set_focus(&mut self.root, &m, &id, false, &drop_looks);
                 self.spins[k].drop_down = Some(l);
             }
-        }
-    }
-
-    /// videoSettingMSAAHDAOPopUpMessageInit(on Direct3D 10, the MSAA message, the HDAO message).
-    pub fn video_setting_msaa_hdao_popup_message_init(&mut self, d3d10: bool, msaa: &str, hdao: &str) {
-        self.msaa_hdao = (d3d10, msaa.to_owned(), hdao.to_owned());
-    }
-
-    /// checkMutualMSAAHDAO (each frame): on Direct3D 10 hardware MSAA and HDAO do not go together: the one
-    /// just set turns the other off, with its message.
-    pub(super) fn check_mutual_msaa_hdao(&mut self) {
-        if !self.msaa_hdao.0
-            || self.current != Some(page::VIDEO)
-            || !self.list(page::VIDEO).is_some_and(|l| l.focused)
-        {
-            return;
-        }
-        let Some(sel) = self.list(page::VIDEO).and_then(|l| l.selected) else { return };
-        let at = |v: &EscView, row: usize| v.spin(page::VIDEO, &row.to_string());
-        let (Some(msaa), Some(hdao)) = (at(self, VIDEO_MSAA), at(self, VIDEO_HDAO)) else { return };
-        if self.spins[msaa].index == 0 || self.spins[hdao].index == 0 {
-            return;
-        }
-        if sel == VIDEO_MSAA {
-            let text = self.msaa_hdao.1.clone();
-            self.show_popup_std(&text);
-            self.spins[hdao].index = 0;
-            self.spin_show(hdao);
-        } else if sel == VIDEO_HDAO {
-            let text = self.msaa_hdao.2.clone();
-            self.show_popup_std(&text);
-            self.spins[msaa].index = 0;
-            self.spin_show(msaa);
+            self.spin_changed(k);
         }
     }
 
@@ -399,7 +434,7 @@ impl EscView {
     /// OK focused when the bar has the focus, then back to the page above (onReturn(1)).
     pub fn on_confirm_key(&mut self) {
         self.play_sound("click");
-        if matches!(self.state, page::AUDIO | page::VIDEO) {
+        if matches!(self.state, page::AUDIO | page::VIDEO | page::GAME) {
             self.current = Some(self.state);
         }
         let mut back = true;
@@ -412,7 +447,9 @@ impl EscView {
                 self.confirm_rows(p);
             }
             match p {
-                page::AUDIO | page::VIDEO => self.next_frame.push(Call::SettingRefresh(p, values)),
+                page::VIDEO => self.next_frame.push(Call::SettingRefresh(p, values)),
+                // (Applied as they changed.)
+                page::AUDIO | page::GAME => {}
                 page::KEYBOARD | page::CONTROLLER if complete => {
                     let keys = self.key_values(p);
                     self.next_frame.push(Call::KeyRefresh(p, keys));

@@ -597,8 +597,10 @@ impl Node {
             }
         }
         // Masks: an object with a clip depth limits those above it up to that depth to its bounds; a script's mask
-        // its one object.
-        let mut clip: Option<(i32, [f32; 4])> = None;
+        // its one object;
+        // one inside another only narrows it.
+        type Clip = Option<[f32; 4]>;
+        let mut clip: Option<(i32, Clip)> = None;
         for child in &self.children {
             if child.is_mask {
                 continue;
@@ -606,33 +608,36 @@ impl Node {
             if let Some(mask) = child.mask.as_deref().and_then(|n| self.child(n)) {
                 if let Some(r) = screen_rect(movie, &m.then(&mask.matrix), mask) {
                     canvas.finish();
-                    canvas.set_scissor_corners(r[0], r[1], r[2], r[3]);
+                    let before = canvas.narrow_clip(r);
                     child.draw(movie, canvas, &m, &c);
                     canvas.finish();
-                    canvas.set_window_scissor();
+                    canvas.set_clip(before);
                 }
                 continue;
             }
-            if let Some((until, _)) = clip
+            if let Some((until, before)) = clip
                 && child.depth > until
             {
                 canvas.finish();
-                canvas.set_window_scissor();
+                canvas.set_clip(before);
                 clip = None;
             }
             if child.clip_depth > 0 {
                 if let Some(r) = screen_rect(movie, &m.then(&child.matrix), child) {
                     canvas.finish();
-                    canvas.set_scissor_corners(r[0], r[1], r[2], r[3]);
-                    clip = Some((child.clip_depth, r));
+                    // (A second one before the first ends takes its place.)
+                    if let Some((_, before)) = clip {
+                        canvas.set_clip(before);
+                    }
+                    clip = Some((child.clip_depth, canvas.narrow_clip(r)));
                 }
                 continue;
             }
             child.draw(movie, canvas, &m, &c);
         }
-        if clip.is_some() {
+        if let Some((_, before)) = clip {
             canvas.finish();
-            canvas.set_window_scissor();
+            canvas.set_clip(before);
         }
     }
 }

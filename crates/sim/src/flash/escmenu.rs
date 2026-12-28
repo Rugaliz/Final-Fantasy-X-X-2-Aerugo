@@ -19,6 +19,7 @@ use super::text::{Align, TextField, set_text};
 use super::{ButtonVars, FrameAction, Movie, Node, Phase};
 use crate::ui2d::Canvas;
 use keys::KeyRow;
+pub use spin::Presets;
 use spin::{SpinRow, video_looks};
 
 /// The movie's path in the game data (all languages).
@@ -36,10 +37,15 @@ pub mod page {
     pub const AUDIO: u32 = 110;
     pub const VIDEO: u32 = 111;
     pub const KEY_BINDINGS: u32 = 112;
+    /// Aerugo's own page of the settings that are neither sound nor picture.
+    pub const GAME: u32 = 113;
     pub const KEYBOARD: u32 = 1120;
     pub const CONTROLLER: u32 = 1121;
 }
 
+/// The control bar's Cancel as the selection past a page's last button.
+const PAST_SYSTEM_SETTING: i32 = 114;
+const PAST_KEY_BINDINGS: i32 = 1122;
 /// The control bar's items in the help texts' terms.
 const ITEM_DEFAULT: i32 = 100;
 const ITEM_CONFIRM: i32 = 101;
@@ -65,8 +71,9 @@ pub enum Call {
     DefaultKey,
     /// EscMenuButtonClick([page, row]): a list row's button clicked.
     ButtonClick(u32, i32),
-    /// A row's own call (SpinnerWithBar's callBackFunc) with its new value.
-    External(String, i32),
+    /// A row of a page that applies at once has a new value (SpinnerWithBar's callBackFunc, and Aerugo's spinner rows
+    /// there): the page, the row, the value.
+    Row(u32, usize, i32),
     /// ExitAudioMenu(how): 1 after a confirm, else 0.
     ExitAudioMenu(i32),
     /// EscMenuOnConfirmKey(the video rows' values): OK on the video page.
@@ -92,6 +99,7 @@ enum Btn {
     Audio,
     Video,
     KeyBinding,
+    Game,
     Keyboard,
     Controller,
     DefaultSetting,
@@ -101,7 +109,10 @@ enum Btn {
     No,
 }
 
-const BUTTONS: [Btn; 15] = [
+/// How many of [`BUTTONS`] open pages, and with the control bar's.
+const PAGE_BUTTONS: usize = 11;
+const SCREEN_BUTTONS: usize = 14;
+const BUTTONS: [Btn; 16] = [
     Btn::Resume,
     Btn::SystemSetting,
     Btn::SpecialFeature,
@@ -110,6 +121,7 @@ const BUTTONS: [Btn; 15] = [
     Btn::Audio,
     Btn::Video,
     Btn::KeyBinding,
+    Btn::Game,
     Btn::Keyboard,
     Btn::Controller,
     Btn::DefaultSetting,
@@ -130,6 +142,7 @@ impl Btn {
             Btn::Audio => "escScreen.sysSettingPage.body.audio",
             Btn::Video => "escScreen.sysSettingPage.body.video",
             Btn::KeyBinding => "escScreen.sysSettingPage.body.keyBinding",
+            Btn::Game => "escScreen.sysSettingPage.body.game",
             Btn::Keyboard => "escScreen.keyBindingPage.body.keyboard",
             Btn::Controller => "escScreen.keyBindingPage.body.controller",
             Btn::DefaultSetting => "escScreen.controlBar.body.defaultSetting",
@@ -159,6 +172,7 @@ impl Btn {
             page::AUDIO => Btn::Audio,
             page::VIDEO => Btn::Video,
             page::KEY_BINDINGS => Btn::KeyBinding,
+            page::GAME => Btn::Game,
             page::KEYBOARD => Btn::Keyboard,
             page::CONTROLLER => Btn::Controller,
             _ => return None,
@@ -192,17 +206,19 @@ fn has_list(p: u32) -> bool {
             | page::CHANGE_PARAMETER
             | page::AUDIO
             | page::VIDEO
+            | page::GAME
             | page::KEYBOARD
             | page::CONTROLLER
     )
 }
 
 /// The lists ported (EscPage.onLoaded: their boxes' heights; List's mask height padding 0 in this movie).
-const LISTS: [(u32, &str, f32, Parts); 6] = [
+const LISTS: [(u32, &str, f32, Parts); 7] = [
     (page::SPECIAL_FEATURE, "escScreen.specialFeaturePage.body.itemList", 400.0, Parts::LIST),
     (page::CHANGE_PARAMETER, "escScreen.changeParaPage.body.itemList", 400.0, Parts::LIST),
     (page::AUDIO, "escScreen.audioPage.body.itemList", 360.0, Parts::LIST),
     (page::VIDEO, "escScreen.videoPage.body.itemList", 360.0, Parts::LIST),
+    (page::GAME, "escScreen.gamePage.body.itemList", 360.0, Parts::LIST),
     (page::KEYBOARD, "escScreen.keyboardPage.body.keylist", 302.0, KEY_LIST),
     (page::CONTROLLER, "escScreen.controllerPage.body.keylist", 302.0, KEY_LIST),
 ];
@@ -214,11 +230,16 @@ fn key_page(p: u32) -> bool {
     matches!(p, page::KEYBOARD | page::CONTROLLER)
 }
 
+/// The pages whose rows apply as they change (the video page's wait for its OK).
+fn live_page(p: u32) -> bool {
+    matches!(p, page::AUDIO | page::GAME)
+}
+
 /// SpinnerWithBar: its range, the hold's first repeat.
 const BAR_MAX: i32 = 100;
 const BAR_REPEAT_AFTER_MS: f64 = 500.0;
 
-/// A SpinnerWithBar row (initValue, the value shown, initDefault, callBackFunc).
+/// A SpinnerWithBar row (initValue, the value shown, initDefault).
 #[derive(Debug, Clone, PartialEq)]
 struct BarRow {
     page: u32,
@@ -226,7 +247,6 @@ struct BarRow {
     init_value: i32,
     value: i32,
     default: i32,
-    callback: String,
 }
 
 /// A bar's arrow held (SpinnerWithBar._currentTarget with its delay timer): the row, up or down, since (ms).
@@ -257,12 +277,7 @@ fn row_looks(p: u32) -> fn(&Movie, &mut Node, bool) {
                 bg.visible = on;
             }
         },
-        page::VIDEO => video_looks,
-        page::AUDIO => |_, n, on| {
-            if let Some(h) = n.child_mut("selectionHighlightMC") {
-                h.visible = on;
-            }
-        },
+        page::AUDIO | page::VIDEO | page::GAME => video_looks,
         page::CHANGE_PARAMETER => |m, n, on| {
             if let Some(h) = n.child_mut("selectionHighlightMC") {
                 h.visible = on;
@@ -284,6 +299,7 @@ fn page_clip(p: u32) -> Option<&'static str> {
         page::CHANGE_PARAMETER => "escScreen.changeParaPage",
         page::AUDIO => "escScreen.audioPage",
         page::VIDEO => "escScreen.videoPage",
+        page::GAME => "escScreen.gamePage",
         page::KEY_BINDINGS => "escScreen.keyBindingPage",
         page::KEYBOARD => "escScreen.keyboardPage",
         page::CONTROLLER => "escScreen.controllerPage",
@@ -404,6 +420,27 @@ fn mouse_flags(movie: &Movie, n: &mut Node) {
     }
 }
 
+/// Aerugo's own page and the button that opens it, which the movie has not: the audio page's clip and the key bindings
+/// button again, the button as far below that one as it is below the one before.
+fn add_game_page(root: &mut Node) {
+    if let Some(body) = root.path_mut("escScreen.sysSettingPage.body")
+        && let (Some(above), Some(last)) = (body.child("video"), body.child("keyBinding"))
+    {
+        let mut b = last.clone();
+        b.name = "game".to_owned();
+        b.matrix.ty += last.matrix.ty - above.matrix.ty;
+        b.matrix.tx += last.matrix.tx - above.matrix.tx;
+        body.add_child(b);
+    }
+    if let Some(screen) = root.child_mut("escScreen")
+        && let Some(like) = screen.child("audioPage")
+    {
+        let mut p = like.clone();
+        p.name = "gamePage".to_owned();
+        screen.add_child(p);
+    }
+}
+
 /// The Esc menu's movie and what its scripts keep.
 #[derive(Debug, Clone)]
 pub struct EscView {
@@ -433,13 +470,13 @@ pub struct EscView {
     bars: Vec<BarRow>,
     bar_hold: Option<BarHold>,
     focus_target: Option<(u32, String)>,
-    /// The spinner rows, the drop-down that is the current list (its row), videoSettingMSAAHDAOPopUpMessageInit's
-    /// switch and messages, the calls made the next frame (nextFrameCall).
+    /// The spinner rows, the drop-down that is the current list (its row), the video page's presets, the calls made the
+    /// next frame (nextFrameCall).
     spins: Vec<SpinRow>,
     /// The key binding rows.
     keys: Vec<KeyRow>,
     drop_current: Option<(u32, String)>,
-    msaa_hdao: (bool, String, String),
+    presets: Option<Presets>,
     next_frame: Vec<Call>,
     /// The mouse ([`mouse`]).
     mouse: mouse::Mouse,
@@ -465,6 +502,7 @@ impl EscView {
         }
         let mut root = screen?;
         scripts(&movie, &mut root);
+        add_game_page(&mut root);
         let mut v = EscView {
             movie,
             root,
@@ -489,7 +527,7 @@ impl EscView {
             spins: Vec::new(),
             keys: Vec::new(),
             drop_current: None,
-            msaa_hdao: (false, String::new(), String::new()),
+            presets: None,
             next_frame: Vec::new(),
             mouse: mouse::Mouse::default(),
             calls: Vec::new(),
@@ -508,6 +546,7 @@ impl EscView {
             page::CHANGE_PARAMETER,
             page::AUDIO,
             page::VIDEO,
+            page::GAME,
             page::KEY_BINDINGS,
             page::KEYBOARD,
             page::CONTROLLER,
@@ -594,34 +633,9 @@ impl EscView {
             l.add(root, m, &index.to_string(), row, SPINNER_BUTTON_HEIGHT, false);
         });
     }
-
-    /// addAudioPageItem(index, class, label, value, default, call): a row of the class (the game's:
-    /// "spinnerWithBar"; SpinnerWithBar.onLoaded: its label, its value shown and on its bar, the highlight
-    /// hidden).
-    pub fn add_audio_page_item(
-        &mut self,
-        index: i32,
-        class: &str,
-        label: &str,
-        value: &str,
-        default: i32,
-        call: &str,
-    ) {
-        self.add_bar_row(page::AUDIO, index, class, label, value, default, call);
-    }
-
     /// A SpinnerWithBar row on page `p`.
     #[allow(clippy::too_many_arguments)]
-    fn add_bar_row(
-        &mut self,
-        p: u32,
-        index: i32,
-        class: &str,
-        label: &str,
-        value: &str,
-        default: i32,
-        call: &str,
-    ) {
+    fn add_bar_row(&mut self, p: u32, index: i32, class: &str, label: &str, value: &str, default: i32) {
         let m = self.movie();
         let Some(mut row) = Node::of_class(&m, class) else {
             log::error!("GAP: the Esc menu's movie has no {class}");
@@ -637,14 +651,7 @@ impl EscView {
         let id = index.to_string();
         let v = value.parse().unwrap_or(0);
         self.bars.retain(|b| !(b.page == p && b.id == id));
-        self.bars.push(BarRow {
-            page: p,
-            id: id.clone(),
-            init_value: v,
-            value: v,
-            default,
-            callback: call.to_owned(),
-        });
+        self.bars.push(BarRow { page: p, id: id.clone(), init_value: v, value: v, default });
         self.show_bar_value(&mut row, value, v);
         self.with_list(p, |l, root, m| l.add(root, m, &id, row, SPINNER_BUTTON_HEIGHT, false));
     }
@@ -663,8 +670,8 @@ impl EscView {
     /// SpinnerWithBar.setValue: its call when the value changes, then the value shown.
     fn bar_set_value(&mut self, p: u32, id: &str, v: i32) {
         let Some(k) = self.bars.iter().position(|b| b.page == p && b.id == id) else { return };
-        if !self.bars[k].callback.is_empty() && self.bars[k].value != v {
-            self.calls.push(Call::External(self.bars[k].callback.clone(), v));
+        if live_page(p) && self.bars[k].value != v {
+            self.calls.push(Call::Row(p, id.parse().unwrap_or(0), v));
         }
         self.bars[k].value = v;
         let Some(row) = self.lists.iter().position(|e| e.0 == p).and_then(|i| {
@@ -721,7 +728,7 @@ impl EscView {
     /// onDefaultKey (the game's answer to the Default pop-up): the audio or video list's rows to their defaults
     /// (setAsDefault: a default other than −1); Default focused again when the bar has the focus.
     pub fn on_default_key(&mut self) {
-        if matches!(self.state, page::AUDIO | page::VIDEO) {
+        if matches!(self.state, page::AUDIO | page::VIDEO | page::GAME) {
             self.current = Some(self.state);
         }
         if let Some(p) = self.current {
@@ -918,8 +925,8 @@ impl EscView {
         }
     }
 
-    pub fn set_sys_setting_page(&mut self, texts: [&str; 3]) {
-        for (b, t) in [Btn::Audio, Btn::Video, Btn::KeyBinding].into_iter().zip(texts) {
+    pub fn set_sys_setting_page(&mut self, texts: [&str; 4]) {
+        for (b, t) in [Btn::Audio, Btn::Video, Btn::KeyBinding, Btn::Game].into_iter().zip(texts) {
             self.set_button_text(b, t);
         }
     }
@@ -1049,7 +1056,7 @@ impl EscView {
                     self.calls.push(Call::ButtonClick(self.state, item));
                 }
             }
-            page::AUDIO | page::VIDEO | page::KEYBOARD | page::CONTROLLER => {}
+            page::AUDIO | page::VIDEO | page::GAME | page::KEYBOARD | page::CONTROLLER => {}
             _ => self.list_gap(p),
         }
     }
@@ -1117,7 +1124,7 @@ impl EscView {
                     }
                     self.play(CONTROL_BAR, "_show");
                     let (default, confirm) = match p {
-                        page::AUDIO => (true, false),
+                        page::AUDIO | page::GAME => (true, false),
                         page::VIDEO | page::KEYBOARD | page::CONTROLLER => (true, true),
                         _ => (false, false),
                     };
@@ -1141,7 +1148,7 @@ impl EscView {
         let before = self.sub_title.clone();
         let title = match to {
             page::HOME => String::new(),
-            page::SYSTEM_SETTING | page::AUDIO | page::VIDEO => self.titles[0].clone(),
+            page::SYSTEM_SETTING | page::AUDIO | page::VIDEO | page::GAME => self.titles[0].clone(),
             page::SPECIAL_FEATURE => self.titles[1].clone(),
             page::CHANGE_PARAMETER => self.titles[2].clone(),
             page::KEY_BINDINGS | page::KEYBOARD | page::CONTROLLER => self.titles[3].clone(),
@@ -1401,7 +1408,7 @@ impl EscView {
                 }
             } else if bar_row {
                 self.bar_arrow(p, right);
-            } else if p == page::VIDEO {
+            } else if self.focused_spin(p).is_some() {
                 // Spinner / SpinnerWithList: onIncrease / onDecrease, the click.
                 if self.list(p).is_some_and(|l| l.focused)
                     && let Some(k) = self.focused_spin(p)
@@ -1467,10 +1474,12 @@ impl EscView {
     /// onReturn(how): leaving the audio page keeps its rows' values (onConfirm) and tells the game
     /// (ExitAudioMenu); back to the page above.
     fn on_return(&mut self, how: i32) {
-        if self.state == page::AUDIO {
-            self.current = Some(page::AUDIO);
-            self.confirm_rows(page::AUDIO);
-            self.calls.push(Call::ExitAudioMenu(how));
+        if live_page(self.state) {
+            self.current = Some(self.state);
+            self.confirm_rows(self.state);
+            if self.state == page::AUDIO {
+                self.calls.push(Call::ExitAudioMenu(how));
+            }
         }
         self.show_page(self.state / 10);
     }
@@ -1515,13 +1524,13 @@ impl EscView {
                 self.play_sound("click");
                 self.calls.push(Call::DefaultKey);
             }
-        } else if BUTTONS[..10].iter().any(|&b| self.button(b).focused) {
+        } else if BUTTONS[..PAGE_BUTTONS].iter().any(|&b| self.button(b).focused) {
             self.show_page(self.current_selection as u32);
         }
     }
 
     fn focus_current_selection(&mut self) {
-        for b in &BUTTONS[..10] {
+        for b in &BUTTONS[..PAGE_BUTTONS] {
             self.unfocus(*b);
         }
         self.unfocus(Btn::Cancel);
@@ -1533,19 +1542,23 @@ impl EscView {
                     self.current_selection = 10;
                 }
             }
-            page::SYSTEM_SETTING => self.current_selection = self.current_selection.clamp(110, 113),
-            page::KEY_BINDINGS => self.current_selection = self.current_selection.clamp(1120, 1122),
+            page::SYSTEM_SETTING => {
+                self.current_selection = self.current_selection.clamp(110, PAST_SYSTEM_SETTING);
+            }
+            page::KEY_BINDINGS => {
+                self.current_selection = self.current_selection.clamp(1120, PAST_KEY_BINDINGS);
+            }
             _ => {}
         }
         match Btn::of_selection(self.current_selection) {
             Some(b) => self.focus(b),
-            None if matches!(self.current_selection, 113 | 1122) => {
+            None if matches!(self.current_selection, PAST_SYSTEM_SETTING | PAST_KEY_BINDINGS) => {
                 self.control_bar_selected = true;
                 self.focus(Btn::Cancel);
             }
             None => {}
         }
-        let item = if matches!(self.current_selection, 113 | 1122) {
+        let item = if matches!(self.current_selection, PAST_SYSTEM_SETTING | PAST_KEY_BINDINGS) {
             ITEM_CANCEL
         } else {
             self.current_selection - self.state as i32 * 10
@@ -1701,7 +1714,6 @@ impl EscView {
         self.clock_ms += ms;
         // nextFrameCall's calls, then the frame's own work.
         self.calls.append(&mut self.next_frame);
-        self.check_mutual_msaa_hdao();
         if self.pressed.is_some() {
             self.update_up_down(true);
         }

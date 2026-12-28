@@ -7,39 +7,53 @@ use std::sync::Arc;
 use crate::flash::Movie;
 use crate::flash::escmenu::{Call, EscView};
 use crate::traced_tables::{
-    ESC_AUDIO, ESC_CONTROLLER, ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYBOARD, ESC_KEYS, ESC_SPECIAL_FEATURES,
-    ESC_STICK, KEY_BINDINGS, KEY_NAME_LINES, KEY_NAMES, PAD_NAME_LINES, PAD_NAMES,
+    ESC_CONTROLLER, ESC_HELP, ESC_HELP_KEY_PAGES, ESC_KEYBOARD, ESC_KEYS, ESC_SPECIAL_FEATURES, ESC_STICK,
+    KEY_BINDINGS, KEY_NAME_LINES, KEY_NAMES, PAD_NAME_LINES, PAD_NAMES,
 };
 
-/// The settings object's words the menu reads and writes ([22fb504]: word n at +4n): 4 the mute, 5 the master
-/// volume, 6 the voices', 7 the music's, 8 the sound effects' (0–100).
-pub mod setting {
-    pub const MUTE: usize = 4;
-    pub const MASTER: usize = 5;
-    pub const VOICE: usize = 6;
-    pub const MUSIC: usize = 7;
-    pub const SFX: usize = 8;
-    /// The video words: the resolution (width << 16 | height), the screen mode (0 windowed, 1 full screen, 2
-    /// borderless), brightness 0–100, vsync, anisotropic filtering (0–4: 1x–16x), shadows (0 off, 1 4096, 2 2048,
-    /// 3 1024), texture quality (0 high, 1 medium, 2 low), MSAA samples (0, 2, 4, 8), colour correction, the post
-    /// filter (0 off, 1 FXAA, 2–5 SMAA low–ultra), unsharp mask, HDAO (0–3).
-    pub const RESOLUTION: usize = 1;
-    pub const SCREEN_MODE: usize = 2;
-    pub const BRIGHTNESS: usize = 9;
-    pub const VSYNC: usize = 10;
-    pub const ANISOTROPY: usize = 11;
-    pub const SHADOW: usize = 12;
-    pub const TEXTURE_QUALITY: usize = 13;
-    pub const MSAA: usize = 14;
-    pub const COLOR_CORRECTION: usize = 15;
-    pub const POST_AA: usize = 16;
-    pub const UNSHARP: usize = 17;
-    pub const HDAO: usize = 18;
-    /// The key and pad bindings (+0x60: one word a slot, the slot's key number).
-    pub const BINDINGS: usize = 0x18;
-    pub const BINDING_SLOTS: usize = 81;
-    /// The words kept.
-    pub const COUNT: usize = BINDINGS + BINDING_SLOTS;
+/// The key and pad bindings: how many slots (a key number each).
+pub const BINDING_SLOTS: usize = 81;
+
+/// A text of the settings pages: a LocKit line, or the host's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Words {
+    Line(u16),
+    Own(String),
+}
+
+/// How a setting is changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EscKind {
+    /// A bar from 0 to 100.
+    Bar,
+    /// One of these after the other, or from a list that drops down.
+    Spinner(Vec<Words>),
+    List(Vec<Words>),
+}
+
+/// A row of a settings page: the host's name for it, its value (a bar's, else the place among its words) and the one
+/// Default gives back (none: Default leaves it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EscRow {
+    pub id: u16,
+    pub label: Words,
+    pub help: Words,
+    pub kind: EscKind,
+    pub value: i32,
+    pub default: Option<i32>,
+}
+
+/// What the settings pages show. The remaster fills its two from its own tables (6ff770: four volumes; 6fcca0: twelve
+/// video rows); Aerugo has more settings and one list of them for its launcher and this menu.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EscPages {
+    pub audio: Vec<EscRow>,
+    pub video: Vec<EscRow>,
+    /// Aerugo's own page: its button's text and help, its rows.
+    pub game_title: String,
+    pub game_help: String,
+    pub game: Vec<EscRow>,
+    pub presets: Option<crate::flash::escmenu::Presets>,
 }
 
 /// The help texts' wait (68e560: the text is set five updates later).
@@ -121,9 +135,11 @@ pub enum EscAsk {
     /// A change parameter confirmed (6fc970): 0 every item, 99 of each (7849d0); 1 achievements 0x19 and 0x18,
     /// every command learned (MsDebugFullCommand); 2 the most gil (MsDebugFullGill).
     ChangeParameter(i32),
-    /// A settings word changed (402a00) and, for a volume, heard at once (the preview's iMusicTempoDirect 0x42
-    /// master, 0x43 music, 0x44 voice, 0x45 sound effects).
-    Setting(usize, i32),
+    /// A setting has a new value (402a00; the row's `id`). A volume is heard at once (the preview's iMusicTempoDirect
+    /// 0x42 master, 0x43 music, 0x44 voice, 0x45 sound effects).
+    Setting(u16, i32),
+    /// A binding slot has a new key.
+    Binding(usize, i32),
 }
 
 /// The pop-up waiting for an answer and what its yes does.
@@ -158,15 +174,13 @@ pub struct EscMenu {
     pub asks: Vec<EscAsk>,
     /// The game as the last update read it (what the movie's calls, answered in the update, read).
     game: EscGame,
-    /// The settings object's words ([`setting`]).
-    settings: Vec<i32>,
+    /// The bindings (the settings object's words from +0x60 on).
+    bindings: Vec<i32>,
+    pages: EscPages,
+    /// The video rows' values as last kept (+0xa4..).
+    video_kept: Vec<i32>,
     /// The key numbers held last frame (for the key hook's start).
     held_keys: Vec<u8>,
-    /// The display modes (6fedf0: sorted, no two alike; +0xdc), the one in use (+0xd8), the video rows' values as
-    /// last kept (+0xa4..).
-    modes: Vec<(u32, u32)>,
-    mode: usize,
-    video_kept: [i32; 12],
     /// The key numbers' names as the menu has them (405af0's table with 6ffc80's LocKit names), the pad buttons'
     /// (405b10's with 702250's).
     key_names: Vec<String>,
@@ -189,14 +203,14 @@ struct KeyEdit {
 const ESC_KEY: i32 = 0x40;
 
 impl EscMenu {
-    /// FFEscMenu::FFEscMenu: the movie, its pages' texts (`lockit`: the LocKit's lines as read), the settings
-    /// words ([`setting`]), the display's modes (width, height) as the system lists them.
+    /// FFEscMenu::FFEscMenu: the movie, its pages' texts (`lockit`: the LocKit's lines as read), the bindings, the
+    /// settings' rows.
     pub fn new(
         movie: Arc<Movie>,
         language_type: u32,
         lockit: Vec<String>,
-        settings: Vec<i32>,
-        modes: Vec<(u32, u32)>,
+        bindings: Vec<i32>,
+        pages: EscPages,
     ) -> Option<EscMenu> {
         let view = EscView::new(movie, language_type)?;
         let mut m = EscMenu {
@@ -212,11 +226,10 @@ impl EscMenu {
             stick: 0,
             asks: Vec::new(),
             game: EscGame::default(),
-            settings,
+            bindings,
+            pages,
+            video_kept: Vec::new(),
             held_keys: Vec::new(),
-            modes,
-            mode: 0,
-            video_kept: [0; 12],
             key_names: Vec::new(),
             pad_names: Vec::new(),
             key_edit: None,
@@ -224,8 +237,7 @@ impl EscMenu {
         m.key_names = KEY_NAMES.iter().map(|s| (*s).to_owned()).collect();
         m.pad_names = PAD_NAMES.iter().map(|s| (*s).to_owned()).collect();
         m.initialize_main_setting_page();
-        m.initialize_video_setting_page();
-        m.initialize_audio_setting_page();
+        m.initialize_setting_pages();
         m.initialize_controller_setting_page();
         m.initialize_keyboard_setting_page();
         m.update_special_feature_page();
@@ -263,11 +275,7 @@ impl EscMenu {
 
     /// A slot's key number (the settings' bindings; the defaults when the host gave none).
     fn binding(&self, slot: usize) -> i32 {
-        self.settings
-            .get(setting::BINDINGS + slot)
-            .copied()
-            .or_else(|| KEY_BINDINGS.get(slot).copied())
-            .unwrap_or(0)
+        self.bindings.get(slot).copied().or_else(|| KEY_BINDINGS.get(slot).copied()).unwrap_or(0)
     }
 
     /// 405af0: a key number's name ("" none).
@@ -407,7 +415,7 @@ impl EscMenu {
         let home =
             [t(line::RESUME), t(line::SYSTEM_SETTING), t(line::SPECIAL_FEATURES), t(line::CHANGE_PARAMETERS)];
         let quit = t(line::QUIT);
-        let system = [t(line::AUDIO), t(line::VIDEO), t(line::KEY_BINDINGS)];
+        let system = [t(line::AUDIO), t(line::VIDEO), t(line::KEY_BINDINGS), self.pages.game_title.clone()];
         let (keyboard, controller) = (t(line::KEYBOARD), t(line::CONTROLLER));
         let bar = [t(line::DEFAULT), t(line::OK), t(line::CANCEL)];
         let titles = [
@@ -418,7 +426,7 @@ impl EscMenu {
         ];
         let v = &mut self.view;
         v.set_home_page([&home[0], &home[1], &home[2], &home[3], &quit]);
-        v.set_sys_setting_page([&system[0], &system[1], &system[2]]);
+        v.set_sys_setting_page([&system[0], &system[1], &system[2], &system[3]]);
         v.set_key_binding_page(&keyboard, &controller);
         v.set_control_bar(&bar[0], &bar[1], &bar[2]);
         v.set_sub_title([&titles[0], &titles[1], &titles[2], &titles[3]]);
@@ -625,33 +633,28 @@ impl EscMenu {
                 self.view.show_popup_with_btn(&title, &yes, &no, false);
                 self.pending = Some(Pending::Default);
             }
-            // The audio rows' previews (6ff5b0 / 6ff4f0 / 6ff530 / 6ff570): the settings word and the volume now.
-            Call::External(name, v) => match ESC_AUDIO.iter().find(|a| a.4 == name) {
-                Some(&(_, _, _, slot, _)) => self.set_setting(slot as usize, v),
-                None => log::error!("GAP: the Esc menu's call {name}({v}) is not one of the game's"),
-            },
+            // The rows that apply at once: the audio page's (its previews 6ff5b0 / 6ff4f0 / 6ff530 / 6ff570: the
+            // settings word and the volume now) and Aerugo's own page's.
+            Call::Row(p, row, v) => {
+                let id = self.rows(p).get(row).map(|r| r.id);
+                match id {
+                    Some(id) => self.asks.push(EscAsk::Setting(id, v)),
+                    None => log::error!("GAP: the Esc menu's page {p} has no row {row}"),
+                }
+            }
             // 6ff5f0: leaving the audio page (not after a confirm) sets every volume from the settings again
             // (67a600: all 0 when muted); the host hears its settings' volumes every frame already.
             Call::ExitAudioMenu(_) => {}
             // EscMenuOnConfirmKey (6ff1e0): changed values ask first (0x377, yes 0x378, no 0x379; the click), else
             // the movie's onCancelKey (6ff060(0)).
             Call::VideoConfirm(values) => {
-                let changed = values.len() != 12 || values.iter().zip(self.video_kept).any(|(a, b)| *a != b);
-                if changed {
+                if values != self.video_kept {
                     let (title, yes, no) = (self.text(0x377), self.text(0x378), self.text(0x379));
                     self.view.show_popup_with_btn(&title, &yes, &no, false);
                     self.pending = Some(Pending::VideoApply);
                     self.click(1);
                 } else {
                     self.view.on_cancel_key();
-                }
-            }
-            // EscMenuAudioSettingRefresh (6ff660): the volumes into their words (then 67a600, the host's).
-            Call::SettingRefresh(p, values) if p == crate::flash::escmenu::page::AUDIO => {
-                for &(index, _, _, slot, _) in &ESC_AUDIO {
-                    if let Some(&v) = values.get(index as usize) {
-                        self.set_setting(slot as usize, v);
-                    }
                 }
             }
             Call::SettingRefresh(_, values) => self.video_setting_refresh(&values),
@@ -666,8 +669,8 @@ impl EscMenu {
                     let (first, second) = v.split_once('\n').unwrap_or((v.as_str(), ""));
                     let fa = self.key_of_name(first);
                     let fb = if second.is_empty() { 0 } else { self.key_of_name(second) };
-                    self.set_setting(setting::BINDINGS + usize::from(a), fa);
-                    self.set_setting(setting::BINDINGS + usize::from(b), fb);
+                    self.set_binding(usize::from(a), fa);
+                    self.set_binding(usize::from(b), fb);
                 }
                 self.update_special_feature_page();
             }
@@ -677,7 +680,7 @@ impl EscMenu {
                     let n = (0..0x80)
                         .find(|&n| self.pad_valid(n) && self.pad_names[n] == *v)
                         .map_or(0x80, |n| n as i32);
-                    self.set_setting(setting::BINDINGS + usize::from(slot), n);
+                    self.set_binding(usize::from(slot), n);
                 }
             }
             // 701470 / 701c50: a row without its key: the one-button pop-up (keyboard 0x301 / 0x302, controller
@@ -693,13 +696,13 @@ impl EscMenu {
         }
     }
 
-    /// 402a00: a settings word, told to the host.
-    fn set_setting(&mut self, n: usize, v: i32) {
-        if self.settings.len() <= n {
-            self.settings.resize(n + 1, 0);
+    /// 402a00: a binding, told to the host.
+    fn set_binding(&mut self, slot: usize, key: i32) {
+        if self.bindings.len() <= slot {
+            self.bindings.resize(slot + 1, 0);
         }
-        self.settings[n] = v;
-        self.asks.push(EscAsk::Setting(n, v));
+        self.bindings[slot] = key;
+        self.asks.push(EscAsk::Binding(slot, key));
     }
 
     /// The change parameters' gate (6fc9b0 / 6fc7b0): a story begun, no menu running, not an Eternal Calm scene.
@@ -720,134 +723,80 @@ impl EscMenu {
         }
     }
 
-    /// A settings word (0 past the ones kept).
-    fn setting(&self, n: usize) -> i32 {
-        self.settings.get(n).copied().unwrap_or(0)
-    }
-
-    /// initializeAudioSettingPage (6ff770): the four volumes, "spinnerWithBar" rows of their settings words
-    /// ("%d"), their defaults and preview calls (c39628).
-    fn initialize_audio_setting_page(&mut self) {
-        for &(index, label, default, slot, call) in &ESC_AUDIO {
-            let label = self.text(usize::from(label));
-            let value = self.setting(slot as usize).to_string();
-            self.view.add_audio_page_item(index as i32, "spinnerWithBar", &label, &value, default, call);
+    /// A settings page's rows.
+    fn rows(&self, p: u32) -> &[EscRow] {
+        use crate::flash::escmenu::page;
+        match p {
+            page::AUDIO => &self.pages.audio,
+            page::VIDEO => &self.pages.video,
+            page::GAME => &self.pages.game,
+            _ => &[],
         }
     }
 
-    /// 6ff020: the display modes (6fedf0: sorted by width then height, no two alike; the one in use the
-    /// resolution word's) and the video rows (6fcca0), their values kept.
-    fn initialize_video_setting_page(&mut self) {
-        let mut modes = std::mem::take(&mut self.modes);
-        modes.sort();
-        modes.dedup();
-        let word = self.setting(setting::RESOLUTION);
-        if let Some(i) =
-            modes.iter().position(|&(w, h)| (word >> 16) as u32 == w && (word as i16) as u32 == h)
-        {
-            self.mode = i;
+    fn words(&self, w: &Words) -> String {
+        match w {
+            Words::Line(n) => self.text(usize::from(*n)),
+            Words::Own(s) => s.clone(),
         }
-        self.modes = modes;
-        let t = |m: &EscMenu, n: usize| m.text(n);
-        let texts = |m: &EscMenu, lines: &[usize]| lines.iter().map(|&n| t(m, n)).collect::<Vec<_>>();
-        let at = |data: &[String], i: i32| {
-            data.get(usize::try_from(i).unwrap_or(usize::MAX)).cloned().unwrap_or_default()
-        };
-        let mut kept = [0; 12];
-        // 0: the resolution (a list of "%dx%d").
-        if !self.modes.is_empty() {
-            let data: Vec<String> = self.modes.iter().map(|(w, h)| format!("{w}x{h}")).collect();
-            let value = at(&data, self.mode as i32);
-            let label = t(self, 0x231);
-            self.view.add_video_page_item(0, "spinnerWithList", &label, &value, &data, -1);
-            kept[0] = self.mode as i32;
-        }
-        // 1: the screen mode.
-        let data = texts(self, &[0x235, 0x236, 0x237]);
-        let w = self.setting(setting::SCREEN_MODE);
-        self.view.add_video_page_item(1, "spinner", &t(self, 0x233), &at(&data, w), &data, -1);
-        kept[1] = w;
-        // 2: brightness (a bar, default 50).
-        let w = self.setting(setting::BRIGHTNESS);
-        self.view.add_video_page_item(2, "spinnerWithBar", &t(self, 0x238), &w.to_string(), &[], 0x32);
-        kept[2] = w;
-        // 3: vsync (off, on).
-        let data = texts(self, &[0x23d, 0x23c]);
-        let w = self.setting(setting::VSYNC);
-        self.view.add_video_page_item(3, "spinner", &t(self, 0x23a), &at(&data, w), &data, -1);
-        kept[3] = w;
-        // 4: texture quality (low, medium, high: the word's 2, 1, 0).
-        let data = texts(self, &[0x24b, 0x24c, 0x24d]);
-        let i = [2, 1, 0].get(self.setting(setting::TEXTURE_QUALITY) as usize).copied().unwrap_or(0);
-        self.view.add_video_page_item(4, "spinner", &t(self, 0x249), &at(&data, i), &data, 1);
-        kept[4] = i;
-        // 5: anisotropic filtering (the literal "1x" … "16x").
-        let data: Vec<String> = ["1x", "2x", "4x", "8x", "16x"].map(String::from).to_vec();
-        let w = self.setting(setting::ANISOTROPY);
-        self.view.add_video_page_item(5, "spinner", &t(self, 0x23e), &at(&data, w), &data, 2);
-        kept[5] = w;
-        // 6: shadows (off, low, medium, high: the word's 0, 3, 2, 1).
-        let data = texts(self, &[0x243, 0x246, 0x247, 0x248]);
-        let i = [0, 3, 2, 1].get(self.setting(setting::SHADOW) as usize).copied().unwrap_or(0);
-        self.view.add_video_page_item(6, "spinner", &t(self, 0x244), &at(&data, i), &data, 1);
-        kept[6] = i;
-        // 7: MSAA (off, 2x, 4x, 8x: the word's 0, 2, 4, 8).
-        let data = texts(self, &[0x250, 0x251, 0x252, 0x253]);
-        let w = self.setting(setting::MSAA);
-        let i = [0, 2, 4, 8].iter().position(|&s| s == w).map_or(-1, |i| i as i32);
-        self.view.add_video_page_item(7, "spinner", &t(self, 0x24e), &at(&data, i), &data, 1);
-        kept[7] = i;
-        // 8: colour correction (off, on).
-        let data = texts(self, &[0x257, 0x256]);
-        let w = self.setting(setting::COLOR_CORRECTION);
-        self.view.add_video_page_item(8, "spinner", &t(self, 0x254), &at(&data, w), &data, -1);
-        kept[8] = w;
-        // 9: the post filter (off, FXAA, SMAA low … ultra); its value is not kept (+0xc8 stays as made: 0).
-        let data = texts(self, &[0x25a, 0x25b, 0x25c, 0x25d, 0x25e, 0x25f]);
-        let w = self.setting(setting::POST_AA);
-        self.view.add_video_page_item(9, "spinner", &t(self, 0x258), &at(&data, w), &data, 1);
-        // 10: the unsharp mask (off, on).
-        let data = texts(self, &[0x263, 0x262]);
-        let w = self.setting(setting::UNSHARP);
-        self.view.add_video_page_item(10, "spinner", &t(self, 0x260), &at(&data, w), &data, 1);
-        kept[10] = w;
-        // 11: HDAO (off, low, medium, high).
-        let data = texts(self, &[0x266, 0x267, 0x268, 0x269]);
-        let w = self.setting(setting::HDAO);
-        self.view.add_video_page_item(11, "spinner", &t(self, 0x264), &at(&data, w), &data, 1);
-        kept[11] = w;
-        self.video_kept = kept;
-        // The MSAA / HDAO messages (shown only on Direct3D 10 hardware: feature level below 10.1; Aerugo's
-        // Vulkan device takes both together).
-        let (msaa, hdao) = (self.text(0x390), self.text(0x38f));
-        self.view.video_setting_msaa_hdao_popup_message_init(false, &msaa, &hdao);
     }
 
-    /// EscMenuVideoSettingRefresh → 6ff290: the video rows' values into the settings words (the resolution only
-    /// when another mode was chosen; the window set again by the host when its size or mode changes), then
-    /// kept.
-    fn video_setting_refresh(&mut self, v: &[i32]) {
-        let v = |i: usize| v.get(i).copied().unwrap_or(0);
-        self.set_setting(setting::SCREEN_MODE, v(1));
-        if v(0) != self.mode as i32
-            && let Some(&(w, h)) = self.modes.get(v(0) as usize)
-        {
-            self.set_setting(setting::RESOLUTION, ((w as i32) << 16) | (h as i32 & 0xffff));
-            self.mode = v(0) as usize;
+    /// The settings as they are now, when they changed outside the menu (the launcher, the game's Config, F11): shown from
+    /// the next time it opens.
+    pub fn set_settings(&mut self, bindings: &[i32], pages: &EscPages) {
+        if self.is_up() {
+            return;
         }
-        self.set_setting(setting::BRIGHTNESS, v(2));
-        self.set_setting(setting::VSYNC, v(3));
-        self.set_setting(setting::TEXTURE_QUALITY, [2, 1, 0].get(v(4) as usize).copied().unwrap_or(0));
-        self.set_setting(setting::ANISOTROPY, v(5));
-        self.set_setting(setting::SHADOW, [0, 3, 2, 1].get(v(6) as usize).copied().unwrap_or(0));
-        self.set_setting(setting::MSAA, [0, 2, 4, 8].get(v(7) as usize).copied().unwrap_or(0));
-        self.set_setting(setting::COLOR_CORRECTION, v(8));
-        self.set_setting(setting::POST_AA, v(9));
-        self.set_setting(setting::UNSHARP, v(10));
-        self.set_setting(setting::HDAO, v(11));
-        for (k, slot) in self.video_kept.iter_mut().enumerate() {
-            *slot = v(k);
+        if self.pages != *pages {
+            self.pages = pages.clone();
+            self.initialize_setting_pages();
         }
+        if self.bindings != bindings {
+            self.bindings = bindings.to_vec();
+            self.initialize_controller_setting_page();
+            self.initialize_keyboard_setting_page();
+            self.update_special_feature_page();
+        }
+    }
+
+    /// initializeAudioSettingPage (6ff770) and 6ff020 → 6fcca0: the pages' rows, the video page's values kept.
+    fn initialize_setting_pages(&mut self) {
+        use crate::flash::escmenu::page;
+        for p in [page::AUDIO, page::VIDEO, page::GAME] {
+            self.view.clear_page(p);
+            for (k, row) in self.rows(p).to_vec().iter().enumerate() {
+                let label = self.words(&row.label);
+                let default = row.default.unwrap_or(-1);
+                let (class, data) = match &row.kind {
+                    EscKind::Bar => ("spinnerWithBar", &[][..]),
+                    EscKind::Spinner(d) => ("spinner", &d[..]),
+                    EscKind::List(d) => ("spinnerWithList", &d[..]),
+                };
+                let data: Vec<String> = data.iter().map(|w| self.words(w)).collect();
+                let value = match &row.kind {
+                    EscKind::Bar => row.value.to_string(),
+                    _ => {
+                        let at = usize::try_from(row.value).unwrap_or(usize::MAX);
+                        data.get(at).cloned().unwrap_or_default()
+                    }
+                };
+                self.view.add_setting_row(p, k as i32, class, &label, &value, &data, default);
+            }
+        }
+        self.view.set_presets(self.pages.presets.clone());
+        self.video_kept = self.pages.video.iter().map(|r| r.value).collect();
+    }
+
+    /// EscMenuVideoSettingRefresh → 6ff290: the video rows' new values told to the host, then kept.
+    fn video_setting_refresh(&mut self, values: &[i32]) {
+        for (k, &v) in values.iter().enumerate() {
+            if self.video_kept.get(k) != Some(&v)
+                && let Some(r) = self.pages.video.get(k)
+            {
+                self.asks.push(EscAsk::Setting(r.id, v));
+            }
+        }
+        self.video_kept = values.to_vec();
     }
 
     /// initializeParameterChangePage (6fc3f0): three "spinnerButton" rows, each button "Get" (0x2c8): every item
@@ -862,7 +811,21 @@ impl EscMenu {
 
     /// EscMenuHelpTextRefresh (68e5b0).
     fn help_text_refresh(&mut self, page: u32, item: i32) {
-        let mut page = page as i32;
+        // (The settings' rows bring their own; the page below stands for Aerugo's own page's Cancel.)
+        use crate::flash::escmenu::page as pages;
+        let own = match usize::try_from(item) {
+            Ok(k) if item < 100 && page == pages::SYSTEM_SETTING && k == 3 => {
+                Some(self.pages.game_help.clone())
+            }
+            Ok(k) if item < 100 => self.rows(page).get(k).map(|r| self.words(&r.help)),
+            _ => None,
+        };
+        if let Some(help) = own {
+            self.help = help;
+            self.help_wait = HELP_DELAY;
+            return;
+        }
+        let mut page = if page == pages::GAME { pages::AUDIO as i32 } else { page as i32 };
         if (100..=102).contains(&item) && !(item == 102 && page == 110) {
             page = 0;
         } else if page == 12 {
@@ -896,6 +859,41 @@ mod tests {
     const CONFIRM: u32 = 0x20;
     const CANCEL: u32 = 0x40;
 
+    const MASTER: u16 = 1;
+
+    /// Rows as a host gives them: four volumes (ids 1 to 4), twelve video rows (ids from 10; the first a list of sizes, the
+    /// last three under the row of presets, the fourth last), two of the host's own (ids 30 and 31).
+    fn pages(master: i32) -> EscPages {
+        let row = |id: u16, kind: EscKind, value: i32| EscRow {
+            id,
+            label: Words::Own(format!("row {id}")),
+            help: Words::Own(format!("help {id}")),
+            kind,
+            value,
+            default: Some(0),
+        };
+        let own = |t: &[&str]| t.iter().map(|s| Words::Own((*s).to_owned())).collect::<Vec<_>>();
+        let on_off = || EscKind::Spinner(own(&["Off", "On"]));
+        let mut video = vec![
+            row(10, EscKind::List(own(&["1280x720", "1920x1080", "2560x1440"])), 0),
+            row(11, on_off(), 0),
+        ];
+        video.extend((12..18).map(|id| row(id, on_off(), 0)));
+        video.push(row(18, EscKind::Spinner(own(&["Low", "High", "Custom"])), 0));
+        video.extend((19..22).map(|id| row(id, on_off(), 0)));
+        EscPages {
+            audio: (1..=4).map(|id| row(id, EscKind::Bar, if id == MASTER { master } else { 100 })).collect(),
+            video,
+            game_title: "Game".into(),
+            game_help: "The game".into(),
+            game: vec![row(30, on_off(), 0), row(31, EscKind::Spinner(own(&["a", "b", "c"])), 2)],
+            presets: Some(crate::flash::escmenu::Presets {
+                row: 8,
+                sets: vec![(9..12).map(|r| (r, 0)).collect(), (9..12).map(|r| (r, 1)).collect()],
+            }),
+        }
+    }
+
     fn press(m: &mut EscMenu, game: &EscGame, bit: u32) {
         let frame = |m: &mut EscMenu, held, held_before| {
             m.frame(EscInput { held, held_before, ..EscInput::default() }, game, 1000.0 / 30.0);
@@ -914,14 +912,8 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut m = EscMenu::new(
-            Movie::new(path, swf),
-            1,
-            lockit,
-            vec![0, 0, 0, 0, 0, 100, 100, 100, 100],
-            Vec::new(),
-        )
-        .unwrap();
+        let mut m =
+            EscMenu::new(Movie::new(path, swf), 1, lockit, KEY_BINDINGS.to_vec(), pages(100)).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         for _ in 0..20 {
@@ -971,6 +963,31 @@ mod tests {
         assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::SYSTEM_SETTING);
     }
 
+    /// The rows past the list's edges are not drawn, though rows have clips of their own (the resolution's list).
+    #[test]
+    fn a_long_list_stays_in_its_box() {
+        use crate::flash::escmenu::page;
+        let Some((mut m, game)) = open_menu() else { return };
+        m.view.show_page(page::VIDEO);
+        for _ in 0..20 {
+            m.frame(EscInput::default(), &game, 33.0);
+        }
+        let mut c = crate::ui2d::Canvas::new();
+        m.view.draw(&mut c);
+        // The control bar (its rule at 948 of 1080) is under the list's box, whose last row ends before 910: between the two no
+        // row's text or arrow reaches in from above.
+        let low = |v: &crate::ui2d::Vertex| v.pos[1] + 540.0;
+        let mut rows = 0;
+        for q in c.draws.iter().flat_map(|d| &d.quads) {
+            let (top, bottom) =
+                q.iter().map(low).fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+            let small = bottom - top < 60.0;
+            rows += usize::from(small && top > 250.0 && bottom < 920.0);
+            assert!(!(small && top < 920.0 && bottom > 920.0), "a piece from {top} to {bottom}");
+        }
+        assert!(rows > 100, "{rows}");
+    }
+
     #[test]
     fn the_focused_button_glows() {
         let Some((m, _)) = open_menu() else { return };
@@ -1001,14 +1018,8 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut m = EscMenu::new(
-            Movie::new(path, swf),
-            1,
-            lockit,
-            vec![0, 0, 0, 0, 0, 100, 100, 100, 100],
-            Vec::new(),
-        )
-        .unwrap();
+        let mut m =
+            EscMenu::new(Movie::new(path, swf), 1, lockit, KEY_BINDINGS.to_vec(), pages(100)).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         assert!(m.is_up() && !m.view.shown());
@@ -1045,14 +1056,8 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut m = EscMenu::new(
-            Movie::new(path, swf),
-            1,
-            lockit,
-            vec![0, 0, 0, 0, 0, 100, 100, 100, 100],
-            Vec::new(),
-        )
-        .unwrap();
+        let mut m =
+            EscMenu::new(Movie::new(path, swf), 1, lockit, KEY_BINDINGS.to_vec(), pages(100)).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
@@ -1088,14 +1093,8 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut m = EscMenu::new(
-            Movie::new(path, swf),
-            1,
-            lockit,
-            vec![0, 0, 0, 0, 0, 100, 100, 100, 100],
-            Vec::new(),
-        )
-        .unwrap();
+        let mut m =
+            EscMenu::new(Movie::new(path, swf), 1, lockit, KEY_BINDINGS.to_vec(), pages(100)).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
@@ -1128,8 +1127,7 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let settings = vec![0, 0, 0, 0, 0, 80, 100, 100, 100];
-        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, settings, Vec::new()).unwrap();
+        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, KEY_BINDINGS.to_vec(), pages(80)).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
@@ -1142,7 +1140,7 @@ mod tests {
         assert_eq!(m.view.list_state(page).unwrap().0, ["0", "1", "2", "3"]);
         m.asks.clear();
         press(&mut m, &game, LEFT);
-        assert!(m.asks.contains(&EscAsk::Setting(setting::MASTER, 79)), "{:?}", m.asks);
+        assert!(m.asks.contains(&EscAsk::Setting(MASTER, 79)), "{:?}", m.asks);
         // Held: one step at once, then a step every frame once half a second has gone.
         m.asks.clear();
         for f in 0..30 {
@@ -1153,11 +1151,79 @@ mod tests {
                 1000.0 / 30.0,
             );
         }
-        let steps = m.asks.iter().filter(|a| matches!(a, EscAsk::Setting(setting::MASTER, _))).count();
+        let steps = m.asks.iter().filter(|a| matches!(a, EscAsk::Setting(MASTER, _))).count();
         assert!((14..=17).contains(&steps), "{steps} steps: {:?}", m.asks);
         m.frame(EscInput { held: 0, held_before: LEFT, ..EscInput::default() }, &game, 33.0);
         press(&mut m, &game, CANCEL);
         assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::SYSTEM_SETTING);
+    }
+
+    /// The host's own page opens from the system setting's fourth button and applies at once.
+    #[test]
+    fn the_hosts_own_page_applies_at_once() {
+        use crate::flash::escmenu::page;
+        let Some((mut m, game)) = open_menu() else { return };
+        for _ in 0..3 {
+            press(&mut m, &game, DOWN);
+            if m.view.focus_state().1 == page::SYSTEM_SETTING as i32 {
+                break;
+            }
+        }
+        press(&mut m, &game, CONFIRM);
+        for _ in 0..3 {
+            press(&mut m, &game, DOWN);
+        }
+        assert_eq!(m.view.focus_state(), (page::SYSTEM_SETTING, page::GAME as i32, false));
+        press(&mut m, &game, CONFIRM);
+        assert_eq!(m.view.focus_state().0, page::GAME);
+        assert_eq!(m.view.list_state(page::GAME).unwrap().0, ["0", "1"]);
+        m.asks.clear();
+        press(&mut m, &game, RIGHT);
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, RIGHT);
+        let set: Vec<_> = m.asks.iter().filter(|a| matches!(a, EscAsk::Setting(..))).collect();
+        assert_eq!(set, [&EscAsk::Setting(30, 1), &EscAsk::Setting(31, 0)]);
+        press(&mut m, &game, CANCEL);
+        assert_eq!(m.view.focus_state().0, page::SYSTEM_SETTING);
+        // The control bar's Cancel is past the fourth button.
+        for _ in 0..4 {
+            press(&mut m, &game, DOWN);
+        }
+        assert!(m.view.focus_state().2);
+    }
+
+    /// The row of presets sets its rows, and shows "none of them" when one is changed.
+    #[test]
+    fn a_preset_sets_its_rows() {
+        use crate::flash::escmenu::page;
+        let Some((mut m, game)) = open_menu() else { return };
+        m.view.show_page(page::VIDEO);
+        for _ in 0..8 {
+            press(&mut m, &game, DOWN);
+        }
+        let values = |m: &EscMenu| m.view.row_values(page::VIDEO)[8..].to_vec();
+        press(&mut m, &game, RIGHT);
+        assert_eq!(values(&m), [1, 1, 1, 1]);
+        // (Past the last preset comes the first, not "none of them".)
+        press(&mut m, &game, RIGHT);
+        assert_eq!(values(&m), [0, 0, 0, 0]);
+        press(&mut m, &game, DOWN);
+        press(&mut m, &game, RIGHT);
+        assert_eq!(values(&m), [2, 1, 0, 0]);
+    }
+
+    /// Settings changed outside the menu show the next time it opens.
+    #[test]
+    fn settings_changed_elsewhere_are_taken() {
+        use crate::flash::escmenu::page;
+        let Some((mut m, game)) = open_menu() else { return };
+        let mut now = pages(100);
+        now.game[1].value = 1;
+        m.set_settings(&KEY_BINDINGS, &now);
+        assert_eq!(m.view.row_values(page::GAME), [0, 2], "not while it is up");
+        m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
+        m.set_settings(&KEY_BINDINGS, &now);
+        assert_eq!(m.view.row_values(page::GAME), [0, 1]);
     }
 
     #[test]
@@ -1171,11 +1237,8 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut settings = vec![0; setting::COUNT];
-        settings[setting::RESOLUTION] = 1280 << 16 | 720;
-        settings[setting::BRIGHTNESS] = 50;
-        let modes = vec![(1920, 1080), (1280, 720), (1280, 720), (2560, 1440)];
-        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, settings, modes).unwrap();
+        let mut m =
+            EscMenu::new(Movie::new(path, swf), 1, lockit, KEY_BINDINGS.to_vec(), pages(100)).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
@@ -1208,8 +1271,8 @@ mod tests {
         press(&mut m, &game, CONFIRM);
         m.frame(EscInput::default(), &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
-        assert!(m.asks.contains(&EscAsk::Setting(setting::RESOLUTION, 2560 << 16 | 1440)), "{:?}", m.asks);
-        assert!(m.asks.contains(&EscAsk::Setting(setting::SCREEN_MODE, 1)), "{:?}", m.asks);
+        assert!(m.asks.contains(&EscAsk::Setting(10, 2)), "{:?}", m.asks);
+        assert!(m.asks.contains(&EscAsk::Setting(11, 1)), "{:?}", m.asks);
         assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::SYSTEM_SETTING);
     }
 
@@ -1224,9 +1287,7 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut settings = vec![0; setting::COUNT];
-        settings[setting::BINDINGS..].copy_from_slice(&KEY_BINDINGS);
-        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, settings, Vec::new()).unwrap();
+        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, KEY_BINDINGS.to_vec(), pages(80)).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
@@ -1263,7 +1324,7 @@ mod tests {
         press(&mut m, &game, CONFIRM);
         m.frame(EscInput::default(), &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
-        assert!(m.asks.contains(&EscAsk::Setting(setting::BINDINGS + 0x31, 0x22)), "{:?}", m.asks);
+        assert!(m.asks.contains(&EscAsk::Binding(0x31, 0x22)), "{:?}", m.asks);
         assert_eq!(m.view.focus_state().0, crate::flash::escmenu::page::KEY_BINDINGS);
     }
 
@@ -1278,9 +1339,7 @@ mod tests {
             .iter()
             .map(|l| String::from_utf8_lossy(l).into_owned())
             .collect();
-        let mut settings = vec![0; setting::COUNT];
-        settings[setting::BINDINGS..].copy_from_slice(&KEY_BINDINGS);
-        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, settings, Vec::new()).unwrap();
+        let mut m = EscMenu::new(Movie::new(path, swf), 1, lockit, KEY_BINDINGS.to_vec(), pages(80)).unwrap();
         let game = EscGame { story: 100, event: 0x42, ..EscGame::default() };
         m.frame(EscInput { esc_pressed: true, ..EscInput::default() }, &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
@@ -1311,6 +1370,6 @@ mod tests {
         press(&mut m, &game, CONFIRM);
         m.frame(EscInput::default(), &game, 33.0);
         m.frame(EscInput::default(), &game, 33.0);
-        assert!(m.asks.contains(&EscAsk::Setting(setting::BINDINGS + 0xe, 21)), "{:?}", m.asks);
+        assert!(m.asks.contains(&EscAsk::Binding(0xe, 21)), "{:?}", m.asks);
     }
 }

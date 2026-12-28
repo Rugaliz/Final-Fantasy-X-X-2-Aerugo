@@ -1,6 +1,6 @@
 //! Platform layer: SDL3 window and events, gamepads, user directories, frame pacing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
@@ -16,6 +16,8 @@ pub struct WindowConfig {
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
+    /// Makes the size from the room on the display, in place of `width` and `height`.
+    pub fit: Option<fn((u32, u32)) -> (u32, u32)>,
 }
 
 /// SDL3 context, the main window and its event pump.
@@ -36,7 +38,11 @@ impl Platform {
     pub fn new(config: &WindowConfig) -> Result<Self> {
         let sdl = sdl3::init().map_err(|e| anyhow!("SDL init failed: {e}"))?;
         let video = sdl.video().map_err(|e| anyhow!("SDL video init failed: {e}"))?;
-        let mut builder = video.window(&config.title, config.width, config.height);
+        let (width, height) = match config.fit {
+            Some(fit) => Self::room(&video).map_or((config.width, config.height), fit),
+            None => (config.width, config.height),
+        };
+        let mut builder = video.window(&config.title, width, height);
         builder.vulkan().resizable().high_pixel_density().position_centered();
         let mut window = builder.build().context("creating the window")?;
         if config.fullscreen {
@@ -71,6 +77,28 @@ impl Platform {
         self.window.set_size(width, height).map_err(|e| anyhow!("window size: {e}"))
     }
 
+    /// The window's client area made this large, in the middle of its display.
+    pub fn center_window(&mut self, width: u32, height: u32) -> Result<()> {
+        self.set_window_size(width, height)?;
+        let middle = sdl3::video::WindowPos::Centered;
+        if !self.window.set_position(middle, middle) {
+            log::debug!("the window cannot be moved here");
+        }
+        Ok(())
+    }
+
+    /// The room on the first display, without the system's bars (none when it cannot be told).
+    pub fn room(video: &sdl3::VideoSubsystem) -> Option<(u32, u32)> {
+        let r = video.get_primary_display().ok()?.get_usable_bounds().ok()?;
+        Some((r.width(), r.height()))
+    }
+
+    /// The room on the window's display.
+    pub fn window_room(&self) -> Option<(u32, u32)> {
+        let r = self.window.get_display().ok()?.get_usable_bounds().ok()?;
+        Some((r.width(), r.height()))
+    }
+
     /// The full screen modes of the window's display (width, height), as the system lists them.
     pub fn display_modes(&self) -> Vec<(u32, u32)> {
         let Ok(d) = self.window.get_display() else { return Vec::new() };
@@ -80,11 +108,16 @@ impl Platform {
     }
 }
 
-/// Folder for settings and saves. With `portable`, a folder next to the executable.
 /// The user's documents folder (where Windows games keep their saves).
 pub fn documents_dir() -> Option<PathBuf> {
     dirs::document_dir()
 }
+
+/// The name of Aerugo's folder among the user's settings, and the one it had before.
+const FOLDER: &str = "ffx_x-2_aerugo";
+const OLD_FOLDER: &str = "aerugo";
+/// The folder next to the executable: with `--portable`, and when the user's own cannot be written.
+const PORTABLE_FOLDER: &str = "aerugo-portable";
 
 /// Whether the app runs portable (`--portable`: settings and saves next to the executable).
 static PORTABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -93,17 +126,80 @@ pub fn set_portable(portable: bool) {
     PORTABLE.store(portable, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// The folder of Aerugo's saves (the user folder's, or the portable one's).
+/// The folder of Aerugo's saves.
 pub fn saves_dir() -> PathBuf {
-    user_dir(PORTABLE.load(std::sync::atomic::Ordering::Relaxed)).join("saves")
+    user_dir().join("saves")
 }
 
-pub fn user_dir(portable: bool) -> PathBuf {
-    if portable {
-        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from));
-        return exe_dir.unwrap_or_else(|| PathBuf::from(".")).join("aerugo-portable");
+/// The folder of Aerugo's settings and saves, chosen once: the system's place for a program's settings (Linux:
+/// `$XDG_CONFIG_HOME` or `~/.config`; Windows: `%APPDATA%`; macOS: `~/Library/Application Support`), else, when that cannot
+/// be written, a folder next to the executable. What the folder's old name held is copied into it the first time.
+pub fn user_dir() -> PathBuf {
+    static CHOSEN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    CHOSEN
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from));
+            let beside = exe.unwrap_or_else(|| PathBuf::from(".")).join(PORTABLE_FOLDER);
+            let portable = PORTABLE.load(std::sync::atomic::Ordering::Relaxed);
+            choose_dir(dirs::config_dir().filter(|_| !portable), beside)
+        })
+        .clone()
+}
+
+fn choose_dir(system: Option<PathBuf>, beside: PathBuf) -> PathBuf {
+    let Some(system) = system else { return beside };
+    let dir = system.join(FOLDER);
+    let new = !dir.exists();
+    if let Err(e) = writable(&dir) {
+        log::warn!(
+            "{} cannot be written ({e}); settings and saves go to {}",
+            dir.display(),
+            beside.display()
+        );
+        return beside;
     }
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("aerugo")
+    let old = system.join(OLD_FOLDER);
+    if new && old.is_dir() {
+        match copy_dir(&old, &dir) {
+            Ok(n) => log::info!("{n} files copied from {} to {}", old.display(), dir.display()),
+            // (Half a copy would hide the saves left behind for good: the old folder stays in use.)
+            Err(e) => {
+                log::error!("copying {} to {}: {e}; the old folder is used", old.display(), dir.display());
+                if let Err(e) = std::fs::remove_dir_all(&dir) {
+                    log::error!("removing the unfinished copy {}: {e}", dir.display());
+                }
+                return old;
+            }
+        }
+    }
+    dir
+}
+
+/// The folder made, and a file written into it and taken away again.
+fn writable(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let probe = dir.join(format!(".write-test-{}", std::process::id()));
+    std::fs::write(&probe, b"")?;
+    std::fs::remove_file(&probe)
+}
+
+/// The files of `from` (its folders' too) copied into `to`, their dates kept: how many.
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(to)?;
+    let mut n = 0;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            n += copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), &target)?;
+            let date = entry.metadata()?.modified()?;
+            std::fs::File::options().write(true).open(&target)?.set_modified(date)?;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// Caps the frame rate by sleeping until the next frame deadline. Sleeps coarsely, then spins the last
@@ -156,6 +252,48 @@ impl FrameLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aerugo-platform-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_old_folder_is_copied_once_and_left_alone() {
+        let root = temp_dir("move");
+        let old = root.join(OLD_FOLDER);
+        std::fs::create_dir_all(old.join("saves")).unwrap();
+        std::fs::write(old.join("settings.toml"), "a").unwrap();
+        std::fs::write(old.join("saves/ffx_001"), "save").unwrap();
+        let date = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(old.join("saves/ffx_001"))
+            .unwrap()
+            .set_modified(date)
+            .unwrap();
+        let dir = choose_dir(Some(root.clone()), root.join("beside"));
+        assert_eq!(dir, root.join(FOLDER));
+        assert_eq!(std::fs::read(dir.join("saves/ffx_001")).unwrap(), b"save");
+        assert_eq!(std::fs::metadata(dir.join("saves/ffx_001")).unwrap().modified().unwrap(), date);
+        // Later changes to the old folder are not taken again, and it is still there.
+        std::fs::write(old.join("settings.toml"), "b").unwrap();
+        assert_eq!(choose_dir(Some(root.clone()), root.join("beside")), dir);
+        assert_eq!(std::fs::read(dir.join("settings.toml")).unwrap(), b"a");
+        assert!(old.join("saves/ffx_001").exists());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_place_that_cannot_be_written_gives_the_folder_beside_the_executable() {
+        let root = temp_dir("locked");
+        // (A file where the folder should be: it cannot be made, whoever runs the test.)
+        std::fs::write(root.join(FOLDER), "").unwrap();
+        assert_eq!(choose_dir(Some(root.clone()), root.join("beside")), root.join("beside"));
+        assert_eq!(choose_dir(None, root.join("beside")), root.join("beside"));
+        std::fs::remove_dir_all(root).ok();
+    }
 
     #[test]
     fn limiter_holds_the_rate() {

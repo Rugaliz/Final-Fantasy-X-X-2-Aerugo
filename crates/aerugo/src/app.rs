@@ -15,11 +15,11 @@ use aerugo_vfs::{GameId, Install, Language};
 use anyhow::Result;
 
 use crate::launcher::{EntryStatus, InstallSource, Launcher, LauncherAction, entry_status};
+use crate::options::{self, Facts, Id};
 use crate::scene::SceneState;
-use crate::settings::{GraphicsSettings, MusicSet, Preset, Settings, VoiceLanguage};
+use crate::settings::{MusicSet, Settings, VoiceLanguage};
+use crate::settings_ui::{Held, Panel, Tab};
 use crate::viewer::{Viewer, ViewerAction};
-
-const FRAME_LIMIT_PRESETS: [u32; 8] = [0, 30, 60, 120, 144, 165, 240, 360];
 
 /// Start-up choices resolved from the command line and settings.
 #[derive(Debug, Clone)]
@@ -58,7 +58,6 @@ struct RenderInfo {
     extent: (u32, u32),
     format: String,
     present_mode: PresentMode,
-    available: Vec<PresentMode>,
 }
 
 /// State the egui code reads and edits.
@@ -71,6 +70,10 @@ struct UiState {
     settings: Settings,
     show_debug: bool,
     show_settings: bool,
+    /// The settings window over a game or tool.
+    panel: Panel,
+    facts: Facts,
+    held: Held,
     /// A gamepad is there: a window that opens takes the focus.
     pad_focus: bool,
     graph: FrameTimeGraph,
@@ -86,8 +89,10 @@ enum Action {
 /// Fields drop in declaration order: GPU objects (including the window surface) first, then egui (which owns an
 /// SDL cursor), and the SDL platform last.
 pub struct App {
-    /// The display's full screen modes (read once, for the Esc menu's resolutions).
-    display_modes: Option<Vec<(u32, u32)>>,
+    /// The settings the Esc menu's rows were last made from.
+    esc_offered: Option<Settings>,
+    /// The window is the launcher's: its own size, never the full screen.
+    launcher_window: bool,
     renderer: Renderer,
     egui: EguiSdl,
     limiter: FrameLimiter,
@@ -130,11 +135,26 @@ impl App {
         let load_steam = opts.load_steam.clone();
         let start_field = opts.field.clone();
         let settings = opts.settings;
+        let ffx_ready =
+            entry_status(opts.install.as_ref().map(|(i, _)| i), GameId::Ffx) == EntryStatus::Ready;
+        // (A game or tool named on the command line starts in its own window.)
+        let straight = opts.test_scene
+            || opts.viewer
+            || opts.ffx2_field.is_some()
+            || ffx_ready && (opts.new_game || opts.load_steam.is_some());
+        let own = &settings.launcher;
+        let (width, height) = match straight {
+            true => (settings.window.width.max(640), settings.window.height.max(360)),
+            false if own.width > 0 && own.height > 0 => (own.width, own.height),
+            false => (1120, 630),
+        };
         let platform = Platform::new(&WindowConfig {
             title: "Aerugo".into(),
-            width: settings.window.width.max(640),
-            height: settings.window.height.max(360),
-            fullscreen: settings.window.fullscreen,
+            width,
+            height,
+            fullscreen: straight && settings.window.fullscreen,
+            fit: (!straight && (own.width == 0 || own.height == 0))
+                .then_some(crate::launcher::window_size as fn(_) -> _),
         })?;
         let present_mode =
             PresentMode::from_name(&settings.graphics.present_mode).unwrap_or(PresentMode::Fifo);
@@ -174,6 +194,12 @@ impl App {
             settings: settings.clone(),
             show_debug: opts.test_scene,
             show_settings: false,
+            panel: Panel::default(),
+            facts: Facts {
+                sizes: platform.display_modes(),
+                sync: renderer.available_present_modes().to_vec(),
+            },
+            held: Held::default(),
             pad_focus: false,
             graph: FrameTimeGraph::default(),
             last_frame_ms: 0.0,
@@ -195,14 +221,14 @@ impl App {
             saved: opts.file_settings,
             settings_path: opts.settings_path,
             last_save: Instant::now(),
-            display_modes: None,
+            esc_offered: None,
+            launcher_window: !straight,
             last_frame: Instant::now(),
             frame_log: std::env::var_os("AERUGO_FRAME_LOG").map(|_| FrameLog::default()),
             quit: false,
             cjk_fonts: false,
             renderer,
         };
-        let ffx_ready = entry_status(app.ui.launcher.current(), GameId::Ffx) == EntryStatus::Ready;
         if let Some(place) = opts.ffx2_field {
             app.open_game();
             if let Some(Err(e)) = app.ui.viewer.as_mut().map(|v| v.open_ffx2(&place)) {
@@ -250,32 +276,7 @@ impl App {
             if let Some(v) = &mut self.ui.viewer {
                 v.set_keys(&self.keys_held);
             }
-            // The Esc menu's settings words: what it changed goes into the settings (saved with them), and it
-            // starts from them.
-            if let Some(v) = &mut self.ui.viewer {
-                let resolution = self.ui.settings.window.width << 16 | self.ui.settings.window.height;
-                for (n, value) in v.take_setting_changes() {
-                    log::info!("the Esc menu sets settings word {n} to {value}");
-                    self.ui.settings.set_esc_word(n, value);
-                }
-                // A new resolution sizes the window (62bf00; full screen keeps the desktop's).
-                let w = &self.ui.settings.window;
-                if w.width << 16 | w.height != resolution
-                    && !w.fullscreen
-                    && let Err(e) = self.platform.set_window_size(w.width, w.height)
-                {
-                    log::warn!("{e:#}");
-                }
-                aerugo_sim::button_icons::set_bindings(&self.ui.settings.game.key_bindings);
-                let mut modes =
-                    self.display_modes.get_or_insert_with(|| self.platform.display_modes()).clone();
-                // (A display that names none, as SDL's offscreen one: the size in use, for the video page's rows
-                // go by their place.)
-                if modes.is_empty() {
-                    modes.push((self.ui.settings.window.width, self.ui.settings.window.height));
-                }
-                v.set_esc_settings(self.ui.settings.esc_words(), modes);
-            }
+            self.esc_settings();
             // The game's Config has the soundtrack too: its choice is the setting from then on.
             if let Some(original) = self.ui.viewer.as_mut().and_then(Viewer::take_music_choice) {
                 self.ui.settings.game.music = if original { MusicSet::Original } else { MusicSet::Arranged };
@@ -303,6 +304,20 @@ impl App {
                 self.ui.scene.update(elapsed, &mut items);
                 self.quads.extend(items);
             }
+
+            self.window_for_screen();
+            if let Some((width, height, rgba)) = self.ui.launcher.take_picture() {
+                self.launcher_picture(width, height, &rgba);
+            }
+            self.egui.ui_scale = match self.ui.screen {
+                Screen::Launcher => {
+                    let (w, h) = self.platform.window.size();
+                    let k = self.platform.window.pixel_density() / self.platform.display_scale().max(0.1);
+                    crate::launcher::scale_for(w, h) * k * self.ui.settings.ui.scale
+                }
+                _ => self.ui.settings.ui.scale,
+            };
+            self.ui.held.keys = crate::keys::numbers_held(&self.keys_held);
 
             let info = self.render_info();
             let clipboard = self.platform.video.clipboard();
@@ -346,6 +361,86 @@ impl App {
         Ok(())
     }
 
+    /// What the Esc menu changed goes into the settings (saved with them), and it shows them as they are.
+    fn esc_settings(&mut self) {
+        let Some(v) = &mut self.ui.viewer else {
+            self.esc_offered = None;
+            return;
+        };
+        let settings = &mut self.ui.settings;
+        let size = (settings.window.width, settings.window.height);
+        let (options, bindings) = v.take_setting_changes();
+        if !options.is_empty() {
+            let offered = self.esc_offered.clone().unwrap_or_else(|| settings.clone());
+            for (number, value) in options {
+                log::info!("the Esc menu sets {:?} to {value}", Id::from_number(number));
+                options::set_from_esc(settings, &offered, &self.ui.facts, number, value);
+            }
+        }
+        for (slot, key) in bindings {
+            settings.set_binding(slot, key);
+        }
+        // A new size is the window's at once (62bf00; full screen keeps the desktop's).
+        let w = &settings.window;
+        if (w.width, w.height) != size
+            && !w.fullscreen
+            && let Err(e) = self.platform.set_window_size(w.width, w.height)
+        {
+            log::warn!("{e:#}");
+        }
+        aerugo_sim::button_icons::set_bindings(&settings.game.key_bindings);
+        if !v.esc_menu_up() && self.esc_offered.as_ref() != Some(&*settings) {
+            let pages = options::esc_pages(settings, &self.ui.facts, v.language());
+            v.set_esc_settings(&settings.game.key_bindings, pages);
+            self.esc_offered = Some(settings.clone());
+        }
+    }
+
+    /// The launcher has a window of its own size, never the full screen; a game or tool the one of the settings.
+    fn window_for_screen(&mut self) {
+        let launcher = self.ui.screen == Screen::Launcher;
+        if launcher == self.launcher_window {
+            return;
+        }
+        self.remember_window_size();
+        self.launcher_window = launcher;
+        let s = &self.ui.settings;
+        let full = !launcher && s.window.fullscreen;
+        let size = match (launcher, s.launcher.width, s.launcher.height) {
+            (false, ..) => (s.window.width.max(640), s.window.height.max(360)),
+            (true, w, h) if w > 0 && h > 0 => (w, h),
+            _ => crate::launcher::window_size(self.platform.window_room().unwrap_or((1920, 1080))),
+        };
+        if !full && let Err(e) = self.platform.set_fullscreen(false) {
+            log::warn!("{e:#}");
+        }
+        // (Also under the full screen: the size it has when that is left.)
+        if let Err(e) = self.platform.center_window(size.0, size.1) {
+            log::warn!("{e:#}");
+        }
+        if full && let Err(e) = self.platform.set_fullscreen(true) {
+            log::warn!("{e:#}");
+        }
+    }
+
+    fn launcher_picture(&mut self, width: u32, height: u32, rgba: &[u8]) {
+        let desc = aerugo_gfx::texture::TextureDesc {
+            format: aerugo_gfx::texture::TexFormat::Rgba8,
+            width,
+            height,
+            levels: 1,
+            layers: 1,
+            cube: false,
+            data: vec![rgba],
+            name: "launcher picture",
+        };
+        let made = self.renderer.create_interface_texture(&desc);
+        match made.and_then(|t| self.renderer.ui_texture(t, 0, 0, false)) {
+            Ok(id) => self.ui.launcher.set_picture(id),
+            Err(e) => log::warn!("the launcher's picture: {e:#}"),
+        }
+    }
+
     fn render_info(&self) -> RenderInfo {
         let sc = self.renderer.swapchain();
         RenderInfo {
@@ -353,7 +448,6 @@ impl App {
             extent: (sc.extent.width, sc.extent.height),
             format: format!("{:?}", sc.format),
             present_mode: sc.present_mode,
-            available: sc.available_modes.clone(),
         }
     }
 
@@ -380,10 +474,11 @@ impl App {
                     let alt = keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
                     match keycode {
                         Some(Keycode::F3) => self.ui.show_debug = !self.ui.show_debug,
-                        Some(Keycode::F11) => {
+                        // (The launcher stays a window: the switch is the game's.)
+                        Some(Keycode::F11) if !self.launcher_window => {
                             self.ui.settings.window.fullscreen = !self.ui.settings.window.fullscreen
                         }
-                        Some(Keycode::Return) if alt => {
+                        Some(Keycode::Return) if alt && !self.launcher_window => {
                             self.ui.settings.window.fullscreen = !self.ui.settings.window.fullscreen;
                         }
                         Some(Keycode::Escape) if !egui_wants => self.escape(),
@@ -402,13 +497,16 @@ impl App {
     /// Escape: the settings close, else the game screen takes it (its pause menu, or past a movie), else a viewer is
     /// left.
     fn escape(&mut self) {
-        if self.ui.show_settings {
+        if self.ui.screen == Screen::Launcher {
+            self.ui.launcher.escape();
+        } else if self.ui.show_settings && self.ui.panel.takes_keys() {
+            // (The binding being taken has it.)
+        } else if self.ui.show_settings {
             self.ui.show_settings = false;
             if let Some(v) = &mut self.ui.viewer {
                 v.ignore_escape();
             }
-        } else if self.ui.screen != Screen::Launcher && !self.ui.viewer.as_ref().is_some_and(|v| v.is_game())
-        {
+        } else if !self.ui.viewer.as_ref().is_some_and(|v| v.is_game()) {
             self.handle_action(Action::BackToLauncher);
         }
     }
@@ -423,6 +521,11 @@ impl App {
         let settings = &self.ui.settings.gamepad;
         let mut state = pads.state();
         state.buttons = crate::keys::pad_buttons(state.held);
+        self.ui.held.pad = state.held_numbers();
+        // (A button being taken for a binding is nothing else.)
+        if self.ui.launcher.takes_keys() || self.ui.show_settings && self.ui.panel.takes_keys() {
+            state.buttons = 0;
+        }
         let game = self.ui.viewer.as_ref().filter(|v| v.is_game());
         let levels = game.map(|v| v.vibration()).filter(|_| settings.vibration).unwrap_or_default();
         // (The event step hands both levels on doubled.)
@@ -455,6 +558,13 @@ impl App {
                     } else {
                         self.ui.show_settings = false;
                     }
+                    continue;
+                }
+                if bit == bit::CANCEL
+                    && self.ui.screen == Screen::Launcher
+                    && !egui::Popup::is_any_open(&self.egui.ctx)
+                    && self.ui.launcher.escape()
+                {
                     continue;
                 }
                 if bit == bit::START {
@@ -492,7 +602,6 @@ impl App {
                     self.ui.show_debug = true;
                 }
                 LauncherAction::OpenViewer => self.open_viewer(),
-                LauncherAction::OpenSettings => self.ui.show_settings = true,
                 LauncherAction::UseFolder(dir) => {
                     let install = Install::inspect(dir);
                     if install.is_usable() {
@@ -571,6 +680,7 @@ impl App {
         let new = self.ui.settings.clone();
         let old = &self.applied;
         if new.window.fullscreen != old.window.fullscreen
+            && !self.launcher_window
             && let Err(e) = self.platform.set_fullscreen(new.window.fullscreen)
         {
             log::warn!("{e:#}");
@@ -607,9 +717,6 @@ impl App {
         {
             v.reload_textures(&mut self.renderer);
         }
-        if new.ui.scale != old.ui.scale {
-            self.egui.ui_scale = new.ui.scale;
-        }
         self.applied = new;
         if self.last_save.elapsed() > Duration::from_secs(1) {
             self.save_settings();
@@ -617,8 +724,12 @@ impl App {
     }
 
     fn remember_window_size(&mut self) {
-        if !self.ui.settings.window.fullscreen {
-            let (w, h) = self.platform.window.size();
+        let (w, h) = self.platform.window.size();
+        if self.launcher_window {
+            if !self.platform.window.is_maximized() {
+                (self.ui.settings.launcher.width, self.ui.settings.launcher.height) = (w, h);
+            }
+        } else if !self.ui.settings.window.fullscreen {
             self.ui.settings.window.width = w;
             self.ui.settings.window.height = h;
         }
@@ -688,8 +799,14 @@ fn draw_ui(
     let ctx = ui.ctx().clone();
     match state.screen {
         Screen::Launcher => {
-            state.launcher.pad = state.pad_focus && !state.show_settings;
-            if let Some(a) = state.launcher.ui(ui) {
+            state.launcher.pad = state.pad_focus;
+            let shown = crate::launcher::Shown {
+                settings: &mut state.settings,
+                facts: &state.facts,
+                held: &state.held,
+                device: &info.device,
+            };
+            if let Some(a) = state.launcher.ui(ui, shown) {
                 actions.push(Action::Launcher(a));
             }
         }
@@ -729,8 +846,6 @@ fn draw_ui(
                 ui.monospace(format!("{fps:6.1} fps  {avg:5.2} ms  max {:5.2} ms", state.graph.max_ms()));
                 state.graph.ui(ui);
                 ui.separator();
-                present_mode_combo(ui, &mut state.settings, info);
-                frame_limit_combo(ui, &mut state.settings);
                 if state.screen == Screen::TestScene {
                     ui.separator();
                     state.scene.controls_ui(ui);
@@ -749,47 +864,23 @@ fn draw_ui(
     if state.show_settings {
         let mut open = true;
         // (Over the game screen's pause menu.)
+        let frame = egui::Frame::window(&ctx.global_style());
         egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
-            .default_size([400.0, 760.0])
+            .default_size([640.0, 520.0])
             .order(egui::Order::Foreground)
-            .vscroll(true)
-            .show(&ctx, |ui| settings_ui(ui, &mut state.settings, info, state.pad_focus));
-        state.show_settings = open;
-    }
-}
-
-fn present_mode_combo(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo) {
-    let current = PresentMode::from_name(&settings.graphics.present_mode).unwrap_or(PresentMode::Fifo);
-    egui::ComboBox::from_label("Presentation").selected_text(current.label()).show_ui(ui, |ui| {
-        for mode in PresentMode::ALL {
-            let available = info.available.contains(&mode);
-            let mut text = mode.label().to_owned();
-            if !available {
-                text.push_str(" (unsupported)");
-            }
-            let response = ui.add_enabled(available, egui::Button::selectable(mode == current, text));
-            if response.clicked() {
-                settings.graphics.present_mode = mode.name().into();
-            }
-        }
-    });
-}
-
-fn frame_limit_combo(ui: &mut egui::Ui, settings: &mut Settings) {
-    let label = |hz: u32| if hz == 0 { "Uncapped".to_owned() } else { format!("{hz} Hz") };
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("frame-limit")
-            .selected_text(label(settings.graphics.frame_limit))
-            .show_ui(ui, |ui| {
-                for hz in FRAME_LIMIT_PRESETS {
-                    ui.selectable_value(&mut settings.graphics.frame_limit, hz, label(hz));
+            .frame(frame.fill(crate::settings_ui::colours::PANEL))
+            .show(&ctx, |ui| {
+                crate::settings_ui::style(ui);
+                const TABS: [Tab; 4] = [Tab::ALL[0], Tab::ALL[1], Tab::ALL[2], Tab::ALL[3]];
+                state.panel.tabs(ui, &TABS, state.pad_focus);
+                if let Tab::Options(section) = state.panel.tab {
+                    state.panel.options(ui, section, &mut state.settings, &state.facts);
                 }
             });
-        ui.add(egui::DragValue::new(&mut settings.graphics.frame_limit).range(0..=1000).suffix(" Hz"));
-        ui.label("Frame limit");
-    });
+        state.show_settings = open;
+    }
 }
 
 /// With a gamepad, the focus goes to this widget when nothing in this window's layer has it.
@@ -879,146 +970,6 @@ impl PadScript {
             self.pad.axis(a, v);
         }
     }
-}
-
-/// A drop-down list of a setting's values.
-fn choice(ui: &mut egui::Ui, label: &str, value: &mut u32, values: &[(u32, &str)]) {
-    let now = values.iter().find(|v| v.0 == *value).map_or_else(|| value.to_string(), |v| v.1.to_owned());
-    egui::ComboBox::from_label(label).selected_text(now).show_ui(ui, |ui| {
-        for &(v, name) in values {
-            ui.selectable_value(value, v, name);
-        }
-    });
-}
-
-fn quality_ui(ui: &mut egui::Ui, g: &mut GraphicsSettings) {
-    let now = g.preset();
-    egui::ComboBox::from_label("Preset").selected_text(now.map_or("Custom", Preset::label)).show_ui(
-        ui,
-        |ui| {
-            for p in Preset::ALL {
-                if ui.selectable_label(now == Some(p), p.label()).clicked() {
-                    *g = g.with_preset(p);
-                }
-            }
-        },
-    );
-    choice(
-        ui,
-        "Texture filtering (anisotropic)",
-        &mut g.anisotropy,
-        &[(0, "Off"), (2, "2×"), (3, "3×"), (4, "4× (the remaster's \"16x\")"), (8, "8×"), (16, "16×")],
-    );
-    choice(ui, "Anti-aliasing (MSAA)", &mut g.msaa, &[(1, "Off"), (2, "2×"), (4, "4×"), (8, "8×")]);
-    // The remaster's one setting for both filters: off, FXAA, SMAA low … ultra.
-    let mut filter = if g.smaa > 0 { g.smaa + 1 } else { u32::from(g.fxaa) };
-    choice(
-        ui,
-        "Edge smoothing",
-        &mut filter,
-        &[(0, "Off"), (1, "FXAA"), (2, "SMAA low"), (3, "SMAA medium"), (4, "SMAA high"), (5, "SMAA ultra")],
-    );
-    (g.smaa, g.fxaa) = (filter.saturating_sub(1), filter == 1);
-    choice(ui, "Texture quality", &mut g.texture_quality, &[(2, "Low"), (1, "Medium"), (0, "High")]);
-    choice(
-        ui,
-        "Texture enlargement (smooth edges up close)",
-        &mut g.texture_enlarge,
-        &[(0, "Off (as the remaster)"), (1, "2×"), (2, "4× (more video memory)")],
-    );
-    choice(
-        ui,
-        "Shadows",
-        &mut g.shadow,
-        &[(0, "Off"), (3, "Low (1024)"), (2, "Medium (2048)"), (1, "High (4096)")],
-    );
-    ui.add_enabled_ui(g.msaa > 1, |ui| {
-        choice(
-            ui,
-            "Ambient occlusion (HDAO)",
-            &mut g.hdao,
-            &[(0, "Off"), (1, "Low"), (2, "Medium"), (3, "High")],
-        );
-    })
-    .response
-    .on_disabled_hover_text("The game's ambient occlusion needs MSAA.");
-    if g.msaa <= 1 && g.hdao > 0 {
-        ui.weak("Ambient occlusion is off without MSAA.");
-    }
-    ui.add(egui::Slider::new(&mut g.render_scale, 50..=200).step_by(5.0).suffix("%").text("3D resolution"));
-    ui.checkbox(&mut g.sharpen, "Sharpen (the remaster's unsharp mask)");
-    ui.checkbox(&mut g.glow, "Glow");
-    ui.checkbox(&mut g.motion_blur, "Motion blur");
-    ui.checkbox(&mut g.smooth_motion, "Smooth motion (more than the game's 30 pictures a second)");
-    ui.checkbox(&mut g.deep_colour, "10-bit colour, against bands in fades (from the next start)");
-    ui.add(egui::Slider::new(&mut g.brightness, 0..=100).text("Brightness (50: as the game)"));
-}
-
-fn settings_ui(ui: &mut egui::Ui, settings: &mut Settings, info: &RenderInfo, pad: bool) {
-    ui.heading("Display");
-    let first = ui.checkbox(&mut settings.window.fullscreen, "Fullscreen (F11)");
-    take_focus(ui, &first, pad);
-    present_mode_combo(ui, settings, info);
-    frame_limit_combo(ui, settings);
-    ui.add(egui::Slider::new(&mut settings.ui.scale, 0.5..=3.0).text("Interface scale"));
-    ui.checkbox(&mut settings.graphics.wide_bars, "Keep the picture 16:9 (black bars)");
-
-    ui.separator();
-    ui.heading("Picture");
-    quality_ui(ui, &mut settings.graphics);
-
-    ui.separator();
-    ui.heading("Sound");
-    let audio = &mut settings.audio;
-    ui.checkbox(&mut audio.mute, "Mute");
-    ui.add_enabled_ui(!audio.mute, |ui| {
-        for (volume, name) in [
-            (&mut audio.master, "Master volume"),
-            (&mut audio.music, "Music"),
-            (&mut audio.sfx, "Sound effects"),
-            (&mut audio.voice, "Voices"),
-        ] {
-            ui.add(egui::Slider::new(volume, 0..=100).suffix(" %").text(name));
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label("FFX music:");
-        for m in [MusicSet::Arranged, MusicSet::Original] {
-            ui.radio_value(&mut settings.game.music, m, m.label());
-        }
-    });
-
-    ui.separator();
-    ui.heading("Game start");
-    ui.checkbox(&mut settings.game.skip_intro, "Skip the logos and the intro: start at New Game / Load Game");
-
-    ui.separator();
-    ui.heading("Gamepad");
-    ui.checkbox(&mut settings.gamepad.vibration, "Vibration");
-    ui.checkbox(&mut settings.gamepad.swap_confirm, "Right face button confirms, bottom one cancels");
-
-    ui.separator();
-    ui.heading("Language");
-    ui.horizontal(|ui| {
-        ui.label("Audio (voices and movies):");
-        for v in [VoiceLanguage::English, VoiceLanguage::Japanese] {
-            ui.radio_value(&mut settings.game.voice, v, v.label());
-        }
-    });
-    let current = Language::from_code(&settings.game.text_language).map_or("?", Language::name);
-    egui::ComboBox::from_label("Text").selected_text(current).show_ui(ui, |ui| {
-        for lang in Language::ALL {
-            ui.selectable_value(&mut settings.game.text_language, lang.code().to_owned(), lang.name());
-        }
-    });
-
-    ui.separator();
-    ui.heading("Advanced (restart required)");
-    ui.horizontal(|ui| {
-        ui.label("Preferred GPU:");
-        ui.add(egui::TextEdit::singleline(&mut settings.graphics.gpu).hint_text(info.device.as_str()));
-    });
-    ui.checkbox(&mut settings.graphics.validation, "Vulkan validation layer");
 }
 
 #[cfg(test)]

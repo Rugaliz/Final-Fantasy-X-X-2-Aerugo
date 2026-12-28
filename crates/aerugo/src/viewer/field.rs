@@ -170,10 +170,11 @@ pub struct FieldView {
     pause_screen_due: bool,
     /// The Esc menu (the remaster's, on the game screen) and the input word it saw last frame.
     esc_menu: Option<aerugo_sim::escmenu::EscMenu>,
-    /// The app's settings as the Esc menu's settings words (its volumes …), and the words it changed.
-    pub esc_settings: Vec<i32>,
-    pub esc_modes: Vec<(u32, u32)>,
-    setting_changes: Vec<(usize, i32)>,
+    /// The bindings and the settings' rows the Esc menu shows, and what it changed.
+    esc_bindings: Vec<i32>,
+    esc_pages: aerugo_sim::escmenu::EscPages,
+    setting_changes: Vec<(u16, i32)>,
+    binding_changes: Vec<(usize, i32)>,
     /// The soundtrack the game chose (its Config's Music, or a script), for the app's settings.
     music_choice: Option<bool>,
     esc_held_before: u32,
@@ -479,9 +480,10 @@ impl FieldView {
             autosave_prompt: None,
             pause_screen_due: true,
             esc_menu: None,
-            esc_settings: Vec::new(),
-            esc_modes: Vec::new(),
+            esc_bindings: Vec::new(),
+            esc_pages: Default::default(),
             setting_changes: Vec::new(),
+            binding_changes: Vec::new(),
             music_choice: None,
             esc_held_before: 0,
             esc_pointer: None,
@@ -634,9 +636,21 @@ impl FieldView {
         std::mem::take(&mut self.quit)
     }
 
-    /// The settings words the Esc menu changed (word, value), for the app's settings.
-    pub fn take_setting_changes(&mut self) -> Vec<(usize, i32)> {
-        std::mem::take(&mut self.setting_changes)
+    /// What the Esc menu changed, for the app's settings: options and bindings.
+    pub fn take_setting_changes(&mut self) -> (Vec<(u16, i32)>, Vec<(usize, i32)>) {
+        (std::mem::take(&mut self.setting_changes), std::mem::take(&mut self.binding_changes))
+    }
+
+    pub fn set_esc_settings(&mut self, bindings: &[i32], pages: aerugo_sim::escmenu::EscPages) {
+        if let Some(menu) = &mut self.esc_menu {
+            menu.set_settings(bindings, &pages);
+        }
+        self.esc_bindings = bindings.to_vec();
+        self.esc_pages = pages;
+    }
+
+    pub fn esc_menu_up(&self) -> bool {
+        self.esc_menu.as_ref().is_some_and(aerugo_sim::escmenu::EscMenu::is_up)
     }
 
     pub fn take_music_choice(&mut self) -> Option<bool> {
@@ -1186,7 +1200,8 @@ impl FieldView {
                     self.pause_menu = false;
                     self.quit = true;
                 }
-                EscAsk::Setting(n, v) => self.setting_changes.push((n, v)),
+                EscAsk::Setting(id, v) => self.setting_changes.push((id, v)),
+                EscAsk::Binding(slot, key) => self.binding_changes.push((slot, key)),
                 EscAsk::ChangeParameter(k) => {
                     if let Some(s) = &self.session {
                         s.event().esc_change_parameter(k);
@@ -1404,7 +1419,7 @@ impl FieldView {
             self.pause_screen = super::opening::pause_screen(vfs);
             self.autosave_movie = super::opening::autosave_movie(vfs);
             self.esc_menu =
-                super::opening::esc_menu(vfs, self.lang, self.esc_settings.clone(), self.esc_modes.clone());
+                super::opening::esc_menu(vfs, self.lang, self.esc_bindings.clone(), self.esc_pages.clone());
             self.features.load(vfs, aerugo_sim::field::language_type(self.lang).unwrap_or(0));
         }
         // The opening's last frame (Finish called) has been drawn: the game's steps begin.
@@ -2307,7 +2322,7 @@ impl FieldView {
         }
         const BG: &str = "ffx_data/gamedata/ps3data/menu/loading/D3D11/loadingbg.dds.phyre";
         if self.loading_bg.is_none() && !self.loading_miss {
-            match crate::assets::load_texture(vfs, renderer, BG) {
+            match crate::assets::load_picture(vfs, renderer, BG) {
                 Ok(h) => self.loading_bg = Some(h),
                 Err(e) => {
                     self.loading_miss = true;
@@ -2318,7 +2333,7 @@ impl FieldView {
         let frame = (self.loading.frame % 20) as usize;
         if self.loading_frames[frame].is_none() && !self.loading_miss {
             let path = format!("ffx_data/gamedata/ps3data/menu/loading/D3D11/ld{frame:02}.dds.phyre");
-            match crate::assets::load_texture(vfs, renderer, &path) {
+            match crate::assets::load_picture(vfs, renderer, &path) {
                 Ok(h) => self.loading_frames[frame] = Some(h),
                 Err(e) => {
                     self.loading_miss = true;
@@ -2974,13 +2989,11 @@ impl FieldView {
             if self.game {
                 let lang = self.lang;
                 let font = s.font.get_or_insert_with(|| {
-                    let code = lang.master_code();
-                    [
-                        format!("ffx_ps2/ffx/master/{code}pc/menu/base.ftc"),
-                        format!("ffx_ps2/ffx/master/new_{code}pc/menu/base.ftc"),
-                    ]
-                    .iter()
-                    .find_map(|p| vfs.read(p).ok().and_then(|d| aerugo_formats::ftc::Ftc::parse(&d).ok()))
+                    let font = aerugo_sim::menu_text::load_font(vfs, lang);
+                    if font.is_none() {
+                        log::error!("GAP: {} has no menu font: no text and no menus", lang.name());
+                    }
+                    font
                 });
                 if let Some(font) = font.as_ref() {
                     let icons = aerugo_sim::button_icons::ButtonIcons { pad: self.pad_in_use };

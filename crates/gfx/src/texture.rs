@@ -31,6 +31,18 @@ impl TexFormat {
         }
     }
 
+    /// The format whose reads are decoded from display values (none for grey).
+    fn to_vk_decoded(self) -> vk::Format {
+        match self {
+            TexFormat::Bc1 => vk::Format::BC1_RGBA_SRGB_BLOCK,
+            TexFormat::Bc2 => vk::Format::BC2_SRGB_BLOCK,
+            TexFormat::Bc3 => vk::Format::BC3_SRGB_BLOCK,
+            TexFormat::Rgba8 => vk::Format::R8G8B8A8_SRGB,
+            TexFormat::Bgra8 => vk::Format::B8G8R8A8_SRGB,
+            TexFormat::R8 => vk::Format::R8_UNORM,
+        }
+    }
+
     fn block(self) -> (u32, usize) {
         match self {
             TexFormat::Bc1 => (4, 8),
@@ -86,6 +98,8 @@ pub struct Texture {
     pub levels: u32,
     pub layers: u32,
     pub cube: bool,
+    /// The image's own format (`format`'s, or its decoded one).
+    vk_format: vk::Format,
     allocation: Option<Allocation>,
 }
 
@@ -102,6 +116,16 @@ fn full_range(levels: u32, layers: u32) -> vk::ImageSubresourceRange {
 impl Texture {
     /// Create the image and upload all levels, waiting for the copy to finish.
     pub fn create(ctx: &Context, desc: &TextureDesc<'_>) -> Result<Texture> {
+        Self::create_as(ctx, desc, desc.format.to_vk())
+    }
+
+    /// The same for a picture egui draws: it encodes what it draws for the display, so it has to read decoded colours (the
+    /// games blend display values as they are, and their textures are read so).
+    pub fn create_for_interface(ctx: &Context, desc: &TextureDesc<'_>) -> Result<Texture> {
+        Self::create_as(ctx, desc, desc.format.to_vk_decoded())
+    }
+
+    fn create_as(ctx: &Context, desc: &TextureDesc<'_>, vk_format: vk::Format) -> Result<Texture> {
         let (w, h, levels, layers) =
             (desc.width.max(1), desc.height.max(1), desc.levels.max(1), desc.layers.max(1));
         if desc.data.len() != (levels * layers) as usize {
@@ -131,7 +155,7 @@ impl Texture {
         let info = vk::ImageCreateInfo::default()
             .flags(flags)
             .image_type(vk::ImageType::TYPE_2D)
-            .format(desc.format.to_vk())
+            .format(vk_format)
             .extent(vk::Extent3D { width: w, height: h, depth: 1 })
             .mip_levels(levels)
             .array_layers(layers)
@@ -151,6 +175,7 @@ impl Texture {
             levels,
             layers,
             cube: desc.cube,
+            vk_format,
             allocation: None,
         };
         let result = (|| -> Result<()> {
@@ -177,7 +202,7 @@ impl Texture {
                     } else {
                         vk::ImageViewType::TYPE_2D
                     })
-                    .format(desc.format.to_vk())
+                    .format(vk_format)
                     .subresource_range(full_range(levels, layers));
                 // SAFETY: the image is bound to memory.
                 unsafe { device.create_image_view(&info, None) }?
@@ -222,6 +247,7 @@ impl Texture {
             levels,
             layers: 1,
             cube: false,
+            vk_format: TexFormat::Rgba8.to_vk(),
             allocation: None,
         };
         let result = (|| -> Result<()> {
@@ -327,7 +353,7 @@ impl Texture {
         let info = vk::ImageViewCreateInfo::default()
             .image(self.image)
             .view_type(view_type)
-            .format(self.format.to_vk())
+            .format(self.vk_format)
             .components(self.format.components())
             .subresource_range(range);
         // SAFETY: the image is bound to memory and the range lies inside it.

@@ -7,7 +7,10 @@
 
 use std::collections::HashMap;
 
-use super::{BUTTONS, Btn, Call, EscView, has_list, key_page, page, realize_button, row_looks};
+use super::{
+    BUTTONS, Btn, Call, EscView, PAGE_BUTTONS, PAST_KEY_BINDINGS, PAST_SYSTEM_SETTING, SCREEN_BUTTONS,
+    has_list, key_page, page, realize_button, row_looks,
+};
 use crate::flash::list::ListBox;
 use crate::flash::{Movie, Node, Phase};
 
@@ -710,7 +713,7 @@ impl EscView {
 
     /// The page buttons and the control bar's by their names (EscPage's _resume.name …).
     fn button_named(name: &str) -> Option<Btn> {
-        BUTTONS[..13].iter().copied().find(|b| b.path().rsplit('.').next() == Some(name))
+        BUTTONS[..SCREEN_BUTTONS].iter().copied().find(|b| b.path().rsplit('.').next() == Some(name))
     }
 
     /// EscPage.OnChildMouseEvent.
@@ -762,15 +765,15 @@ impl EscView {
                 self.bar_button_hover(btn, true);
             } else {
                 match btn {
-                    Some(b) if (b as usize) < 10 => {
+                    Some(b) if (b as usize) < PAGE_BUTTONS => {
                         if self.current_selection != b.page() as i32 {
                             self.unfocus(b);
                         }
                     }
                     Some(Btn::Cancel) => {
                         let keep = match self.state {
-                            page::KEY_BINDINGS => Some(1122),
-                            page::SYSTEM_SETTING => Some(113),
+                            page::KEY_BINDINGS => Some(PAST_KEY_BINDINGS),
+                            page::SYSTEM_SETTING => Some(PAST_SYSTEM_SETTING),
                             _ => None,
                         };
                         if keep.is_some_and(|s| self.current_selection != s) {
@@ -787,7 +790,7 @@ impl EscView {
                 .into_iter()
                 .any(|b| btn == Some(b) && self.button(b).disabled);
             if !blocked {
-                for b in BUTTONS[..13].iter().copied() {
+                for b in BUTTONS[..SCREEN_BUTTONS].iter().copied() {
                     self.unfocus(b);
                 }
                 if self.drop_row().is_none() {
@@ -811,14 +814,16 @@ impl EscView {
                         }
                     } else {
                         match btn {
-                            Some(b) if (b as usize) < 10 => {
+                            Some(b) if (b as usize) < PAGE_BUTTONS => {
                                 self.current_selection = b.page() as i32;
                                 self.focus(b);
                             }
                             Some(Btn::Cancel) => {
                                 match self.state {
-                                    page::KEY_BINDINGS => self.current_selection = 1122,
-                                    page::SYSTEM_SETTING => self.current_selection = 113,
+                                    page::KEY_BINDINGS => self.current_selection = PAST_KEY_BINDINGS,
+                                    page::SYSTEM_SETTING => {
+                                        self.current_selection = PAST_SYSTEM_SETTING;
+                                    }
                                     _ => {}
                                 }
                                 self.focus(Btn::Cancel);
@@ -849,7 +854,7 @@ impl EscView {
                 }
             }
             match btn {
-                Some(b) if (b as usize) < 10 => {
+                Some(b) if (b as usize) < PAGE_BUTTONS => {
                     if self.current_selection == b.page() as i32 {
                         self.focus(b);
                     }
@@ -864,7 +869,7 @@ impl EscView {
                 {
                     self.play_sound("error");
                 }
-                Some(b) if (b as usize) < 10 => self.show_page(b.page()),
+                Some(b) if (b as usize) < PAGE_BUTTONS => self.show_page(b.page()),
                 Some(Btn::Cancel) => {
                     self.play_sound("cancel");
                     self.on_return(0);
@@ -953,6 +958,7 @@ impl EscView {
         if let Some(k) = self.spins.iter().position(|s| s.drop_down.as_ref().is_some_and(|l| l.path == list))
         {
             self.close_drop_down(k, id.parse().ok());
+            self.spin_changed(k);
         }
         self.with_list_at(&list, |l, root, m| l.set_focus(root, m, &id, false, &super::spin::drop_looks));
     }
@@ -1146,6 +1152,7 @@ impl Btn {
             Btn::Audio => page::AUDIO,
             Btn::Video => page::VIDEO,
             Btn::KeyBinding => page::KEY_BINDINGS,
+            Btn::Game => page::GAME,
             Btn::Keyboard => page::KEYBOARD,
             Btn::Controller => page::CONTROLLER,
             _ => page::NONE,

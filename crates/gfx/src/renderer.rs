@@ -335,6 +335,15 @@ impl Renderer {
         Ok(TextureHandle(id))
     }
 
+    /// Upload a picture that egui alone draws ([`Texture::create_for_interface`]).
+    pub fn create_interface_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureHandle> {
+        let texture = Texture::create_for_interface(&self.ctx, desc)?;
+        let id = self.next_texture;
+        self.next_texture += 1;
+        self.textures.insert(id, TextureEntry { texture, source: None, views: HashMap::new() });
+        Ok(TextureHandle(id))
+    }
+
     /// Upload a texture, enlarged as the picture's setting says ([`crate::enlarge`]).
     pub fn create_enlarged_texture(&mut self, desc: &TextureDesc<'_>) -> Result<TextureHandle> {
         let texture = self.made_enlarged(desc)?;

@@ -76,8 +76,8 @@ pub fn autosave_movie(vfs: &Vfs) -> Option<Arc<Movie>> {
 pub fn esc_menu(
     vfs: &Vfs,
     lang: Language,
-    settings: Vec<i32>,
-    modes: Vec<(u32, u32)>,
+    bindings: Vec<i32>,
+    pages: aerugo_sim::escmenu::EscPages,
 ) -> Option<aerugo_sim::escmenu::EscMenu> {
     use aerugo_sim::flash::escmenu::PATH;
     let swf = match vfs
@@ -97,7 +97,7 @@ pub fn esc_menu(
         .collect();
     let language_type = aerugo_sim::field::language_type(lang).unwrap_or(0);
     let menu =
-        aerugo_sim::escmenu::EscMenu::new(Movie::new(PATH, swf), language_type, lockit, settings, modes);
+        aerugo_sim::escmenu::EscMenu::new(Movie::new(PATH, swf), language_type, lockit, bindings, pages);
     if menu.is_none() {
         log::error!("GAP: the Esc menu's movie has no screen");
     }
