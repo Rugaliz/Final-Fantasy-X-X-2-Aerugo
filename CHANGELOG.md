@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-29)
+
+**Fixed**
+
+- **"The logical device has been lost"** after New Game or loading a save, reported on Windows with an NVIDIA card. The first
+  pictures of a new place could be drawn before its models had fully arrived on the graphics card, and a place's textures were
+  enlarged in one long job, which Windows stops after two seconds. Both are put right. We have no such computer to try it on: if it
+  still happens, please send `log.txt` from Aerugo's settings folder (`%APPDATA%\ffx_x-2_aerugo`), which now says what the driver
+  knows about it.
+
+**New and better**
 
 - **Ray tracing,** four settings, all off by default, for graphics cards that can do it. The scenery keeps its painted look:
   - *Shadows:* characters throw the shadow of their whole body along the ground, away from the scene's light, and shade

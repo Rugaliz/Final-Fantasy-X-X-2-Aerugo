@@ -122,6 +122,21 @@ impl Buffer {
     }
 }
 
+/// Whatever is submitted after `cmd` waits for the copies in it: a draw that reads an index buffer whose copy is still
+/// under way takes what lay in that memory for vertex numbers, and the device can be lost over it.
+///
+/// # Safety
+/// `cmd` must be recording, outside rendering.
+pub(crate) unsafe fn copies_before_use(device: &ash::Device, cmd: vk::CommandBuffer) {
+    let barrier = [vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::COPY)
+        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+        .dst_access_mask(vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE)];
+    // SAFETY: guaranteed by the caller.
+    unsafe { device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&barrier)) };
+}
+
 /// Record commands with `f`, submit them and wait.
 pub(crate) fn one_time_submit(ctx: &Context, f: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
     let device = &ctx.device;
@@ -151,6 +166,7 @@ pub(crate) fn one_time_submit(ctx: &Context, f: impl FnOnce(vk::CommandBuffer)) 
             f(cmd);
             // SAFETY: recording; the queue is used from this thread only.
             unsafe {
+                copies_before_use(device, cmd);
                 device.end_command_buffer(cmd)?;
                 let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
                 device.queue_submit2(

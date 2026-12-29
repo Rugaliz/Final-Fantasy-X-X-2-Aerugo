@@ -19,7 +19,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aerugo"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-audio",
  "aerugo-debug-ui",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-audio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-platform",
  "anyhow",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-debug-ui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-platform",
  "egui",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-dxbc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-formats",
  "aerugo-vfs",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-formats"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-vfs",
  "flate2",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-gfx"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-formats",
  "aerugo-vfs",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-platform"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "known-folders",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-script"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-formats",
  "aerugo-vfs",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-sim"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-formats",
  "aerugo-script",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-vfs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "flate2",
  "log",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "aerugo-video"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-vfs",
  "lewton",
@@ -2066,7 +2066,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aerugo-formats",
  "aerugo-script",

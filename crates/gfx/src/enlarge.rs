@@ -275,7 +275,7 @@ impl Enlarger {
             levels,
             written,
             (
-                S::FRAGMENT_SHADER | S::VERTEX_SHADER | S::COPY,
+                S::FRAGMENT_SHADER | S::VERTEX_SHADER | S::COMPUTE_SHADER | S::COPY,
                 A::SHADER_SAMPLED_READ | A::TRANSFER_READ,
                 L::SHADER_READ_ONLY_OPTIMAL,
             ),

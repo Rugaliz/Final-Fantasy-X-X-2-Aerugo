@@ -399,6 +399,7 @@ impl Context {
         // kept until the submission has completed (or never happened).
         let submitted = unsafe {
             (|| -> Result<vk::Fence> {
+                crate::scene::copies_before_use(device, batch.cmd);
                 device.end_command_buffer(batch.cmd)?;
                 let fence = device.create_fence(&vk::FenceCreateInfo::default(), None)?;
                 let cmds = [vk::CommandBufferSubmitInfo::default().command_buffer(batch.cmd)];

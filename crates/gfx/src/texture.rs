@@ -7,6 +7,13 @@ use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme};
 
 use crate::context::Context;
 
+/// The shaders that may read a texture as soon as it is there.
+const SAMPLED_BY: vk::PipelineStageFlags2 = vk::PipelineStageFlags2::from_raw(
+    vk::PipelineStageFlags2::VERTEX_SHADER.as_raw()
+        | vk::PipelineStageFlags2::FRAGMENT_SHADER.as_raw()
+        | vk::PipelineStageFlags2::COMPUTE_SHADER.as_raw(),
+);
+
 /// Texel formats the games use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TexFormat {
@@ -401,7 +408,7 @@ impl Texture {
                 // SAFETY: recording; the image and buffer belong to this device.
                 unsafe {
                     let to_dst = [vk::ImageMemoryBarrier2::default()
-                        .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                        .src_stage_mask(SAMPLED_BY)
                         .src_access_mask(vk::AccessFlags2::NONE)
                         .dst_stage_mask(vk::PipelineStageFlags2::COPY)
                         .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
@@ -423,7 +430,7 @@ impl Texture {
                     let to_read = [vk::ImageMemoryBarrier2::default()
                         .src_stage_mask(vk::PipelineStageFlags2::COPY)
                         .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                        .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                        .dst_stage_mask(SAMPLED_BY)
                         .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
                         .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
                         .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
@@ -530,7 +537,7 @@ fn upload(
             let to_read = [vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COPY)
                 .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
-                .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                .dst_stage_mask(SAMPLED_BY)
                 .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
                 .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
                 .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
