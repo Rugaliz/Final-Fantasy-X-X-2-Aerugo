@@ -190,6 +190,11 @@ impl Enlarger {
         let record = |cmd: vk::CommandBuffer| self.record(device, cmd, images, levels, &steps);
         if ctx.record_in_uploads(record) {
             ctx.after_uploads_used(used);
+            let texels = steps.iter().map(|&(_, _, (w, h), _)| u64::from(w) * u64::from(h)).sum();
+            if let Err(e) = ctx.made_in_uploads(texels) {
+                ctx.after_uploads(out);
+                return Err(e);
+            }
             return Ok(out);
         }
         let run = crate::scene::one_time_submit(ctx, |cmd| self.record(device, cmd, images, levels, &steps));

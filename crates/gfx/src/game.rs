@@ -1260,6 +1260,7 @@ impl GameState {
             && layout != vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
             && layout != vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
             && layout != vk::ImageLayout::GENERAL
+            && layout != vk::ImageLayout::TRANSFER_DST_OPTIMAL
         {
             return;
         }

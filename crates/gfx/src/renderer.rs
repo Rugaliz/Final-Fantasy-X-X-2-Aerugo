@@ -945,6 +945,14 @@ impl Renderer {
     /// Draw one frame. Returns `false` when nothing was presented (minimized window, swapchain rebuilt).
     /// egui texture changes are always applied, even when the frame is skipped.
     pub fn render(&mut self, input: &FrameInput<'_>) -> Result<bool> {
+        self.render_frame(input).inspect_err(|e| {
+            if e.downcast_ref::<vk::Result>() == Some(&vk::Result::ERROR_DEVICE_LOST) {
+                self.ctx.log_lost_device();
+            }
+        })
+    }
+
+    fn render_frame(&mut self, input: &FrameInput<'_>) -> Result<bool> {
         self.ctx.collect_uploads();
         if self.swapchain.is_none() {
             anyhow::bail!("a headless renderer has no window to draw to");

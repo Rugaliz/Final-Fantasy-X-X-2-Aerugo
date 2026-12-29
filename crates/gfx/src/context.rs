@@ -52,6 +52,8 @@ pub struct Context {
     pub(crate) uploads: Mutex<Option<UploadBatch>>,
     /// The submitted ones that the card may still be at, each with the fence that says when it is done.
     in_flight: Mutex<Vec<(vk::Fence, UploadBatch)>>,
+    /// Asks the driver why the device was lost (none: it cannot tell).
+    fault: Option<ash::ext::device_fault::Device>,
 }
 
 /// Uploads gathered into one submission: the command buffer the copies are recorded into, and the staging
@@ -63,7 +65,12 @@ pub(crate) struct UploadBatch {
     /// What the enlargements among them read and were made with, and textures no longer wanted.
     used: Vec<crate::enlarge::Used>,
     textures: Vec<crate::texture::Texture>,
+    /// How many texels compute shaders make in it.
+    made: u64,
 }
+
+/// So many texels made by compute shaders end a submission ([`Context::made_in_uploads`]).
+const MADE_AT_ONCE: u64 = 4 << 20;
 
 /// 32-bit float behaviour a device can set per shader (`VkPhysicalDeviceFloatControlsProperties`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -204,6 +211,10 @@ impl Context {
                 ash::khr::deferred_host_operations::NAME.as_ptr(),
             ]);
         }
+        let fault = can_tell_faults(&instance, physical_device);
+        if fault {
+            device_exts.push(ash::ext::device_fault::NAME.as_ptr());
+        }
         // The games' translated shaders (SPIR-V 1.6 from dxbc-spirv) use the Vulkan memory model, physical
         // storage buffer addressing, demote-to-helper and draw parameters; Direct3D's depth clip off is depth clamp.
         let mut features11 = vk::PhysicalDeviceVulkan11Features::default().shader_draw_parameters(true);
@@ -255,6 +266,9 @@ impl Context {
             .sampler_anisotropy(anisotropy)
             // The normal target is never blended while the colour target is.
             .independent_blend(true)
+            // Direct3D gives zeros where a shader reads past the end of a buffer, and the games' shaders are written for
+            // that; without it some cards are lost there. (Every device has it.)
+            .robust_buffer_access(true)
             .depth_clamp(supported.depth_clamp == vk::TRUE);
         let mut features2 = vk::PhysicalDeviceFeatures2::default().features(core);
         let mut present_id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
@@ -275,6 +289,10 @@ impl Context {
         if rays {
             device_info = device_info.push_next(&mut structures).push_next(&mut queries);
         }
+        let mut faults = vk::PhysicalDeviceFaultFeaturesEXT::default().device_fault(true);
+        if fault {
+            device_info = device_info.push_next(&mut faults);
+        }
         // SAFETY: physical device and queue family were validated by pick_device.
         let device = unsafe { instance.create_device(physical_device, &device_info, None) }
             .context("creating the Vulkan device")?;
@@ -292,6 +310,7 @@ impl Context {
         .context("creating the GPU memory allocator")?;
 
         let rays = rays.then(|| ash::khr::acceleration_structure::Device::new(&instance, &device));
+        let fault = fault.then(|| ash::ext::device_fault::Device::new(&instance, &device));
         log::info!("ray tracing: {}", if rays.is_some() { "the device can" } else { "the device cannot" });
         Ok(Self {
             entry,
@@ -314,6 +333,7 @@ impl Context {
             float_controls,
             uploads: Mutex::new(None),
             in_flight: Mutex::new(Vec::new()),
+            fault,
         })
     }
 
@@ -358,6 +378,7 @@ impl Context {
                     staging: Vec::new(),
                     used: Vec::new(),
                     textures: Vec::new(),
+                    made: 0,
                 });
                 Ok(true)
             }
@@ -400,6 +421,73 @@ impl Context {
                 self.free_uploads(batch);
                 Err(e)
             }
+        }
+    }
+
+    /// The uploads being gathered hold the making of `texels` more by a compute shader. Past a measure they are submitted
+    /// and the gathering goes on in a new submission: a map's textures are hundreds of millions of texels, and Windows
+    /// takes the device away from a program whose one submission keeps the card busy for two seconds.
+    pub(crate) fn made_in_uploads(&self, texels: u64) -> Result<()> {
+        let full = self.uploads.lock().expect("uploads lock").as_mut().is_some_and(|batch| {
+            batch.made += texels;
+            batch.made >= MADE_AT_ONCE
+        });
+        if full {
+            self.end_uploads()?;
+            self.begin_uploads()?;
+        }
+        Ok(())
+    }
+
+    /// Log what is known of a lost device: what it was at, and what the driver tells.
+    pub(crate) fn log_lost_device(&self) {
+        let uploads = self.in_flight.lock().expect("uploads lock").len();
+        log::error!("the graphics card stopped ({}); uploads not finished: {uploads}", self.device_name);
+        let Some(fault) = &self.fault else {
+            log::error!("the driver cannot tell why (it has no VK_EXT_device_fault)");
+            return;
+        };
+        let ask = fault.fp().get_device_fault_info_ext;
+        let mut counts = vk::DeviceFaultCountsEXT::default();
+        // SAFETY: the device was made with the extension and is lost; without a second structure only counts are written.
+        let counted = unsafe { ask(fault.device(), &mut counts, std::ptr::null_mut()) };
+        if counted != vk::Result::SUCCESS {
+            log::error!("the driver does not tell why: {counted}");
+            return;
+        }
+        // (The vendor's own dump is not asked for.)
+        counts.vendor_binary_size = 0;
+        let mut addresses =
+            vec![vk::DeviceFaultAddressInfoEXT::default(); counts.address_info_count as usize];
+        let mut vendor = vec![vk::DeviceFaultVendorInfoEXT::default(); counts.vendor_info_count as usize];
+        let mut info = vk::DeviceFaultInfoEXT {
+            p_address_infos: addresses.as_mut_ptr(),
+            p_vendor_infos: vendor.as_mut_ptr(),
+            ..Default::default()
+        };
+        // SAFETY: the lists are as long as the counts say.
+        let told = unsafe { ask(fault.device(), &mut counts, &mut info) };
+        if told != vk::Result::SUCCESS && told != vk::Result::INCOMPLETE {
+            log::error!("the driver does not tell why: {told}");
+            return;
+        }
+        let text = |t: Result<&CStr, _>| t.map(|t| t.to_string_lossy().into_owned()).unwrap_or_default();
+        log::error!("the driver says: {}", text(info.description_as_c_str()));
+        for a in addresses.iter().take(counts.address_info_count as usize) {
+            log::error!(
+                "  {:?} at {:#x} (to {:#x})",
+                a.address_type,
+                a.reported_address,
+                a.address_precision
+            );
+        }
+        for v in vendor.iter().take(counts.vendor_info_count as usize) {
+            log::error!(
+                "  {} (code {:#x}, data {:#x})",
+                text(v.description_as_c_str()),
+                v.vendor_fault_code,
+                v.vendor_fault_data
+            );
         }
     }
 
@@ -552,6 +640,20 @@ fn can_ask_rays(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
     ]
     .into_iter()
     .all(|f| f == vk::TRUE)
+}
+
+/// The device tells what was wrong when it is lost.
+fn can_tell_faults(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
+    // SAFETY: valid physical device.
+    let exts = unsafe { instance.enumerate_device_extension_properties(device) }.unwrap_or_default();
+    if !exts.iter().any(|e| e.extension_name_as_c_str().is_ok_and(|n| n == ash::ext::device_fault::NAME)) {
+        return false;
+    }
+    let mut fault = vk::PhysicalDeviceFaultFeaturesEXT::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut fault);
+    // SAFETY: valid physical device; the chain lives on the stack for the call.
+    unsafe { instance.get_physical_device_features2(device, &mut features) };
+    fault.device_fault == vk::TRUE
 }
 
 /// Whether the device takes picture numbers and waits for a picture to be shown.
